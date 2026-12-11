@@ -3,13 +3,11 @@ import argparse
 import json
 import os
 import tempfile
-from collections import defaultdict
 from datetime import datetime
 from importlib.metadata import version
 from pathlib import Path
-from statistics import fmean
 
-from src.artifacts import file_digest, fingerprint, read_jsonl, write_json, write_jsonl
+from src.artifacts import file_digest, fingerprint, read_jsonl, write_json
 from src.benchmarks import SUBSETS
 
 
@@ -56,27 +54,6 @@ def paired_rows(candidate, reference):
     return pairs
 
 
-def score_pairs(pairs, out, net, device):
-    import torch
-    from torchvision.models import AlexNet_Weights, SqueezeNet1_1_Weights
-    from evalscope.metrics.vision.metrics import LPIPSScore
-
-    weights = {"alex": AlexNet_Weights.IMAGENET1K_V1, "squeeze": SqueezeNet1_1_Weights.IMAGENET1K_V1}[net]
-    checkpoint = Path(torch.hub.get_dir()) / "checkpoints" / weights.url.rsplit("/", 1)[1]
-    if not checkpoint.is_file():
-        raise FileNotFoundError(f"离线 LPIPS 缺少权重 {checkpoint}。请预先缓存 {weights.url}")
-    metric = LPIPSScore(net=net, device=device, resize=False)
-    scores = []
-    by_bench = defaultdict(list)
-    for row, ref in pairs:
-        value = float(metric.apply([row["image_path"]], [ref["image_path"]])[0])
-        scores.append({"id": row["id"], "bench": row["bench"], "subset": row["subset"],
-                       "image_path": row["image_path"], "reference_image_path": ref["image_path"], "lpips": value})
-        by_bench[row["bench"]].append(value)
-    write_jsonl(out / "lpips.jsonl", scores)
-    return {bench: {"pairs": len(values), "mean": fmean(values), "net": net} for bench, values in by_bench.items()}
-
-
 def judge_settings(bench, args):
     if bench == "qwen_image_bench":
         return {"model_id": args.qwen_judge_model, "api_url": args.qwen_judge_url, "revision": args.qwen_judge_revision,
@@ -107,8 +84,10 @@ def evaluate(args):
     summary = {"evalscope": version("evalscope"), "benchmarks": {}, "output": str(out)}
     for row in records.values():
         summary["benchmarks"].setdefault(row["bench"], {})
-    if pairs and "lpips" in modes:
-        for bench, result in score_pairs(pairs, out, args.lpips_net, args.device).items():
+    if "lpips" in modes:
+        from src.evaluation.lpips_score import score_pairs
+        results = score_pairs(pairs, out, args.lpips_net, args.lpips_backbone, args.lpips_calibration, args.device)
+        for bench, result in results.items():
             summary["benchmarks"][bench]["lpips"] = result
         write_json(out / "summary.json", summary)
     if "clip" in modes:
@@ -161,21 +140,23 @@ def main():
     parser.add_argument("--metrics", nargs="+", choices=["tasks", "lpips", "clip"],
                         help="默认算专项分，有参考运行时也算 LPIPS。clip 可选，用于 DPG 英文提示词")
     parser.add_argument("--clip-model", type=Path, help="可选 CLIPScore 的本地 Hugging Face CLIP 模型目录")
-    parser.add_argument("--judge-model", default=os.getenv("JUDGE_MODEL", "Qwen2.5-VL-7B-Instruct"))
+    parser.add_argument("--judge-model", default=os.getenv("JUDGE_MODEL", "/models/Qwen2.5-VL-7B-Instruct"),
+                        help="通用裁判在 vLLM 服务端注册的本地模型路径")
     parser.add_argument("--judge-revision", default=os.getenv("JUDGE_REVISION"), help="实际部署的本地裁判权重版本，写入报告")
     parser.add_argument("--judge-url", default=os.getenv("JUDGE_URL", "http://127.0.0.1:8000/v1"))
-    parser.add_argument("--qwen-judge-model", default=os.getenv("QWEN_JUDGE_MODEL", "Qwen/Qwen-Image-Bench"))
+    parser.add_argument("--qwen-judge-model", default=os.getenv("QWEN_JUDGE_MODEL", "/models/Qwen-Image-Bench"),
+                        help="Q-Judger 在 vLLM 服务端注册的本地模型路径")
     parser.add_argument("--qwen-judge-url", default=os.getenv("QWEN_JUDGE_URL", "http://127.0.0.1:8001/v1"),
                         help="Qwen-Image-Bench 专用 Q-Judger 服务")
     parser.add_argument("--qwen-judge-revision", default=os.getenv("QWEN_JUDGE_REVISION"))
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--lpips-net", choices=["alex", "squeeze"], default="alex")
+    parser.add_argument("--lpips-backbone", type=Path, help="本地 torchvision 特征网络权重文件")
+    parser.add_argument("--lpips-calibration", type=Path, help="本地 LPIPS v0.1 线性校准权重文件")
     parser.add_argument("--device", default="cpu", help="LPIPS 和 CLIP 的计算设备")
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("--workers 必须为正整数")
-    if args.metrics and "clip" in args.metrics and not (args.clip_model and args.clip_model.is_dir()):
-        parser.error("--metrics clip 需要用 --clip-model 指定本地 CLIP 权重目录")
     evaluate(args)
 
 

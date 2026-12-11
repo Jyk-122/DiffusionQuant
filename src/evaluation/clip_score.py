@@ -10,6 +10,9 @@ from src.artifacts import write_jsonl
 
 @torch.inference_mode()
 def score_prompts(rows, model_dir, device, out):
+    if model_dir is None or not model_dir.expanduser().is_dir():
+        raise ValueError(f"--clip-model 需要指向本地 CLIP 模型目录，当前为 {model_dir}")
+    model_dir = model_dir.expanduser().resolve()
     model = CLIPModel.from_pretrained(model_dir, local_files_only=True).eval().to(device)
     processor = CLIPProcessor.from_pretrained(model_dir, local_files_only=True)
     limit = model.config.text_config.max_position_embeddings
@@ -23,5 +26,5 @@ def score_prompts(rows, model_dir, device, out):
         cosine = (outputs.image_embeds[0] * outputs.text_embeds[0]).sum().item()
         scores.append({"id": row["id"], "cosine": cosine, "truncated": len(tokens) > limit})
     write_jsonl(out / "clip.jsonl", scores)
-    return {"model": str(model_dir.resolve()), "images": len(scores), "mean_cosine": fmean(s["cosine"] for s in scores),
+    return {"model": str(model_dir), "images": len(scores), "mean_cosine": fmean(s["cosine"] for s in scores),
             "max_tokens": limit, "truncated_prompts": sum(s["truncated"] for s in scores)}

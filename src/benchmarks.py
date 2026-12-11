@@ -4,8 +4,6 @@ import json
 from collections import defaultdict, deque
 from pathlib import Path
 
-from PIL import Image
-
 from src.artifacts import atomic_path, file_digest, fingerprint, read_jsonl
 
 
@@ -63,10 +61,6 @@ def qwen_records(folder, languages):
 
 
 def edit_catalog(folder):
-    # 也接受小型本地清单，原图路径相对于该清单。
-    local = folder / "records.jsonl"
-    if local.is_file():
-        return read_jsonl(local), None
     from datasets import load_from_disk
 
     dataset = load_from_disk(str(folder))
@@ -116,7 +110,7 @@ def select_samples(quotas, data_dir, shared_dir, seed):
                 subset = f"{item['instruction_language']}/{item['task_type']}"
                 if subset in active:
                     by_subset[subset].append({"source_id": str(item["key"]), "prompt": item["instruction"],
-                                              "index": index, "input_image_path": item.get("input_image_path")})
+                                              "index": index})
         elif bench == "qwen_image_bench":
             by_subset = qwen_records(folder, active)
         for subset, count in active.items():
@@ -125,12 +119,7 @@ def select_samples(quotas, data_dir, shared_dir, seed):
                 row = dict(row, bench=bench, subset=subset)
                 if bench == "gedit":
                     index = row.pop("index")
-                    input_path = row.pop("input_image_path")
-                    if images is None:
-                        with Image.open(folder / input_path) as raw:
-                            image = raw.convert("RGB")
-                    else:
-                        image = images[index]["input_image"].convert("RGB")
+                    image = images[index]["input_image"].convert("RGB")
                     # 同一原图的中英文指令只需保存一份。旧实验的输入按内容寻址。
                     digest = hashlib.sha256(image.tobytes()).hexdigest()
                     source = shared_dir / bench / "inputs" / f"{image.width}x{image.height}-{digest}.png"

@@ -11,7 +11,7 @@ python -m pip install -r requirements.txt
 export PYTHON="$(command -v python)"
 ```
 
-四个基准都从本地读取。`--data-dir` 指向存放各基准子目录的根目录，默认布局如下。
+将从 Hugging Face 或 ModelScope 下载的数据集分别放到 `--data-dir` 下对应的基准子目录，保留各自的文件名和目录结构。默认布局如下。
 
 ```text
 datasets/dpg_bench/data/test.jsonl
@@ -64,4 +64,4 @@ scripts/run_baseline.sh
 - 每个运行目录里的 `model_config.json` 保存本地权重路径、`model_index.json` 和各组件 JSON 配置的内容。`inference_config.json` 保存本次使用的设备、精度、分辨率、步数、sigma 序列、CFG、种子和实际选中的子集配额。
 - 出图写入本次目录的 `images/`。全部生成成功后写出 `samples.jsonl`，记录图片、提示词、种子、宽高、公共噪声路径和 SHA-256，编辑样本另含原图路径和 SHA-256。不同方法共用同一个 `--shared-dir`。将结果移到另一台机器时保留 `runs/` 与 `shared/` 的相对位置。
 
-评分时将推理打印的目录传给 `--run-dir`。[离线评测说明](readme_eval.md)
+评分时将推理打印的目录传给 `--run-dir`。[离线评测说明](README_EVAL.md)
