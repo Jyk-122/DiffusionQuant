@@ -1,0 +1,29 @@
+{
+  "dpg_bench": {"default": 10},
+  "longtext_bench": {"en": 16, "zh": 16},
+  "gedit": {
+    "en/background_change": 2,
+    "en/color_alter": 2,
+    "en/material_alter": 2,
+    "en/motion_change": 2,
+    "en/ps_human": 2,
+    "en/style_change": 2,
+    "en/subject-add": 2,
+    "en/subject-remove": 2,
+    "en/subject-replace": 2,
+    "en/text_change": 2,
+    "en/tone_transfer": 2,
+    "cn/background_change": 2,
+    "cn/color_alter": 2,
+    "cn/material_alter": 2,
+    "cn/motion_change": 2,
+    "cn/ps_human": 2,
+    "cn/style_change": 2,
+    "cn/subject-add": 2,
+    "cn/subject-remove": 2,
+    "cn/subject-replace": 2,
+    "cn/text_change": 2,
+    "cn/tone_transfer": 1
+  },
+  "qwen_image_bench": {"cn": 4, "en": 4}
+}

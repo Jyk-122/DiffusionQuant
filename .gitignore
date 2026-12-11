@@ -221,3 +221,13 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# 本地基准快照、公共噪声和推理结果
+/datasets/dpg_bench/
+/datasets/longtext_bench/
+/datasets/gedit/
+/datasets/qwen_image_bench/
+/outputs/
+
+# 测试文件
+/tests/

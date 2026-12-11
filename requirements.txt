@@ -1,0 +1,13 @@
+# 先安装与运行设备对应的 PyTorch 和 torchvision。使用 Python 3.11+。
+torch>=2.6
+torchvision>=0.21
+diffusers==0.43.0
+transformers>=5.17.0,<6
+accelerate
+safetensors
+filelock
+numpy
+Pillow>=10
+datasets
+evalscope==1.15.1
+lpips==0.1.4
