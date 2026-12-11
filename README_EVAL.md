@@ -17,10 +17,8 @@
 
 在评测脚本里把 `--run-dir` 改成推理打印的目录，按本次指标填写下面的路径。评量化图时，启用 `--reference-dir` 指向同条件的浮点运行。保存后直接执行 `scripts/run_evaluation.sh`。[评测脚本](scripts/run_evaluation.sh)
 
-| 评测脚本参数 | 本地路径指向什么 |
+| 评测脚本设置 | 本地路径指向什么 |
 | --- | --- |
-| `--lpips-backbone` | 评测机上的 torchvision 特征网络权重文件 |
-| `--lpips-calibration` | 评测机上与该网络配套的 LPIPS v0.1 校准权重文件 |
 | `--clip-model` | 评测机上的 CLIP 目录，含权重、模型配置、分词器和图像处理器配置 |
 | `--judge-model` | DPG、LongText、GEdit 共用的视觉裁判在服务端的权重目录 |
 | `--qwen-judge-model` | Qwen-Image-Bench 专用 Q-Judger 在服务端的权重目录 |
@@ -64,12 +62,7 @@ scripts/run_evaluation.sh --run-dir "$BASELINE_RUN" --bench qwen_image_bench
 
 ## 配对 LPIPS
 
-配对 LPIPS 默认在 CPU 使用 AlexNet。在脚本中选择特征网络，并填写对应两个文件的实际路径。校准文件可直接指向本地安装的 `lpips` 包里的 `weights/v0.1/`。
-
-| `--lpips-net` | `--lpips-backbone` 对应文件 | `--lpips-calibration` 对应文件 |
-| --- | --- | --- |
-| `alex` | `alexnet-owt-7be5be79.pth` | `v0.1/alex.pth` |
-| `squeeze` | `squeezenet1_1-b8a52dc0.pth` | `v0.1/squeeze.pth` |
+评分直接调用当前环境里的 `lpips.LPIPS`。脚本默认在 CUDA 上使用 AlexNet，可用 `--lpips-net squeeze` 切换到 SqueezeNet，或用 `--device cpu` 在 CPU 上计算。
 
 候选运行写好同格式的清单和图片后，指定浮点运行目录即可。两个服务均就绪时可一次评完四个基准。分批评分时沿用上面的 `--bench` 参数，只算四个基准的 LPIPS 时无需启动视觉裁判。
 
@@ -91,4 +84,4 @@ scripts/run_evaluation.sh --run-dir "$BASELINE_RUN" --bench dpg_bench --metrics 
 
 ## 评分结果
 
-结果写入 `<run-dir>/metrics/<本次评分目录>/summary.json`，包含各基准的分数、有效样本数和本次使用的评分模型路径。配对明细在 `lpips.jsonl`。EvalScope 的逐样本 reviews 可追溯 DPG 问答、LongText 转录和 GEdit 裁判结果。浮点运行已完成同样本、同裁判的专项评分时，候选报告还会给出专项分数差值（候选减浮点）。
+结果写入 `<run-dir>/metrics/<本次评分目录>/summary.json`。LPIPS 按基准记录网络名、配对数和平均分，逐对分数在 `lpips.jsonl`。EvalScope 的逐样本 reviews 可追溯 DPG 问答、LongText 转录和 GEdit 裁判结果。浮点运行已完成同样本、同裁判的专项评分时，候选报告还会给出专项分数差值（候选减浮点）。

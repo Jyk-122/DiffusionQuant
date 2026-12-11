@@ -16,12 +16,9 @@ args=(
   # --metrics lpips
   --device cuda                        # LPIPS 和 CLIP 的计算设备
 
-  # LPIPS 读取这两个文件。改用 squeeze 时，两个文件也换成对应权重。
-  --lpips-net alex
-  --lpips-backbone "/models/lpips/alexnet-owt-7be5be79.pth"
-  --lpips-calibration "/models/lpips/v0.1/alex.pth"
+  --lpips-net alex                     # alex 或 squeeze
   # --metrics 包含 clip 时，从这个目录读取 CLIP 模型和处理器。
-  --clip-model "/models/clip-vit-large-patch14-336"
+  --clip-model "/data3/jiangyikun/AIGC/models/clip-vit-large-patch14-336"
 
   # 裁判服务用权重的绝对路径作为服务模型名。DPG、LongText、GEdit 共用第一个服务。
   --judge-model "${JUDGE_MODEL:-/models/Qwen2.5-VL-7B-Instruct}"

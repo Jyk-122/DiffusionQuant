@@ -86,7 +86,7 @@ def evaluate(args):
         summary["benchmarks"].setdefault(row["bench"], {})
     if "lpips" in modes:
         from src.evaluation.lpips_score import score_pairs
-        results = score_pairs(pairs, out, args.lpips_net, args.lpips_backbone, args.lpips_calibration, args.device)
+        results = score_pairs(pairs, out, args.lpips_net, args.device)
         for bench, result in results.items():
             summary["benchmarks"][bench]["lpips"] = result
         write_json(out / "summary.json", summary)
@@ -151,8 +151,6 @@ def main():
     parser.add_argument("--qwen-judge-revision", default=os.getenv("QWEN_JUDGE_REVISION"))
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--lpips-net", choices=["alex", "squeeze"], default="alex")
-    parser.add_argument("--lpips-backbone", type=Path, help="本地 torchvision 特征网络权重文件")
-    parser.add_argument("--lpips-calibration", type=Path, help="本地 LPIPS v0.1 线性校准权重文件")
     parser.add_argument("--device", default="cpu", help="LPIPS 和 CLIP 的计算设备")
     args = parser.parse_args()
     if args.workers < 1:

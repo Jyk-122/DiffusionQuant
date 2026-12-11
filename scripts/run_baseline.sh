@@ -2,9 +2,11 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
+export CUDA_VISIBLE_DEVICES=0
+
 # 在这里改成本机路径。相对路径从项目根目录算起。
 args=(
-  --model "/models/Qwen-Image-2.1-Turbo"
+  --model "/data3/jiangyikun/AIGC/models/Qwen-Image-2.1-Turbo"
   --data-dir "datasets"
   --subsets "configs/subsets.json"     # 每个子集各抽多少条
   --shared-dir "outputs/shared"        # 浮点与量化运行共用的噪声和编辑原图
