@@ -46,6 +46,8 @@ vllm serve "$JUDGE_MODEL" --served-model-name "$JUDGE_MODEL" --limit-mm-per-prom
 scripts/run_evaluation.sh --run-dir "$BASELINE_RUN" --bench dpg_bench longtext_bench gedit
 ```
 
+DPG 和 GEdit 使用裁判最终返回的 JSON 计分。若回答正文中有单独一行 `</think>`，评分器取其后的完整回答，按 EvalScope 原有规则校验。逐条裁判回复在本次评分目录的 `dpg_bench/dpg_bench/reviews/saved-images/` 和 `gedit/<语言>/reviews/saved-images/` 下。只重评这两项时，对已有推理目录运行 `scripts/run_evaluation.sh --run-dir "$BASELINE_RUN" --bench dpg_bench gedit --metrics tasks`。
+
 ### Qwen-Image-Bench
 
 Qwen-Image-Bench 使用专用的 **Q-Judger（27B）**。第一批评分结束后可释放 7B 裁判，在可容纳 Q-Judger 的设备上提供服务。下面的推理服务和评分命令分别在服务环境和项目环境运行。已有局域网服务可直接传入 `--qwen-judge-url`，版本标记用 `--qwen-judge-revision`。评分器保留每条提示词的官方维度标注，只向裁判发送本次生成图和对应检查表。[官方裁判与推理设置](https://github.com/QwenLM/Qwen-Image-Bench#inference-parameters)
@@ -84,4 +86,12 @@ scripts/run_evaluation.sh --run-dir "$BASELINE_RUN" --bench dpg_bench --metrics 
 
 ## 评分结果
 
-结果写入 `<run-dir>/metrics/<本次评分目录>/summary.json`。LPIPS 按基准记录网络名、配对数和平均分，逐对分数在 `lpips.jsonl`。EvalScope 的逐样本 reviews 可追溯 DPG 问答、LongText 转录和 GEdit 裁判结果。浮点运行已完成同样本、同裁判的专项评分时，候选报告还会给出专项分数差值（候选减浮点）。
+评测结束后，终端会汇总本次选中的基准和指标。EvalScope 行的 `Samples` 是有效样本数/请求样本数，`Score` 保留各基准的原始分值。GEdit 和 Qwen-Image-Bench 按语言分行。若浮点参考已有同样本、同裁判的评分，`vs FP` 显示候选分数减浮点分数。缺分显示 `N/A`，评分不完整的组会标记为“未完成”。
+
+启用 LPIPS 或 CLIP 时，表中也会显示均分和对应的配对数或图片数。逐对 LPIPS 分数在 `lpips.jsonl`，逐样本裁判记录在各基准的 `reviews/` 下。
+
+结果保存在 `<run-dir>/metrics/<本次评分目录>/summary.json`。查看已完成的评测时，把终端打印的文件路径或其所在目录传给[汇总脚本](src/evaluation/summary.py)，无需加载模型或重新评分。
+
+```bash
+python src/evaluation/summary.py "$BASELINE_RUN/metrics/<本次评分目录>/summary.json"
+```

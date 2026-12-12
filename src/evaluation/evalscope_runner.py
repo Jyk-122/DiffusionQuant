@@ -1,10 +1,12 @@
 """在已生成的图片上复用 EvalScope 的基准评分、裁判提示词和汇总规则。"""
+import re
 from collections import defaultdict
 from dataclasses import replace
 
 from evalscope import TaskConfig, run_task
 from evalscope.api.benchmark import Text2ImageAdapter
 from evalscope.api.dataset import Sample
+from evalscope.api.judge import OutputContract
 from evalscope.api.messages import ChatMessageUser
 from evalscope.api.registry import BENCHMARK_REGISTRY, register_benchmark
 from evalscope.benchmarks.image_edit.gedit.gedit_adapter import GEditAdapter
@@ -13,11 +15,27 @@ from evalscope.benchmarks.text2image.dpg_bench_adapter import DPGBenchAdapter
 from src.artifacts import write_jsonl
 
 
-# 上游 DPG 的 record_to_sample 会丢弃 image_path。仅适配本地输入，评分仍走原基准。
+class FinalAnswerContract(OutputContract):
+    def parse(self, response):
+        # 部分 Qwen 服务把思考和答案放在同一字段，只用单独一行的 </think> 分隔。
+        parts = re.split(r"(?m)^[ \t]*</think>[ \t]*\r?$", response or "", maxsplit=1)
+        return super().parse(parts[-1])
+
+
+def use_final_answer(definition):
+    for case in definition.cases:
+        case.output_contract = FinalAnswerContract(**case.output_contract.model_dump())
+    return definition
+
+
+# 上游 DPG 的 record_to_sample 会丢弃 image_path，改用基础适配器读取已生成的图片。
 @register_benchmark(replace(BENCHMARK_REGISTRY["dpg_bench"], name="dpg_bench_offline"))
 class OfflineDPG(DPGBenchAdapter):
     def record_to_sample(self, record):
         return Text2ImageAdapter.record_to_sample(self, record)
+
+    def judge_definition(self, context):
+        return use_final_answer(super().judge_definition(context))
 
 
 @register_benchmark(replace(BENCHMARK_REGISTRY["gedit"], name="gedit_offline"))
@@ -26,6 +44,9 @@ class OfflineGEdit(GEditAdapter):
         # 原生 SC 裁判读取 metadata 中的 input_image、instruction 和 image_path。
         return Sample(input=[ChatMessageUser(content=record["instruction"])],
                       subset_key=record["task_type"], metadata=record)
+
+    def judge_definition(self, context):
+        return use_final_answer(super().judge_definition(context))
 
 
 def task_scores(bench, rows, out, scorer, workers):

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from src.artifacts import file_digest, fingerprint, read_jsonl, write_json
 from src.benchmarks import SUBSETS
+from src.evaluation.summary import print_summary, task_complete
 
 
 def load_run(folder, benches, ids=None):
@@ -113,9 +114,7 @@ def evaluate(args):
                             for r in rows)
             signature = fingerprint([cohort, settings, summary["evalscope"]])
             result.update(tasks=scores, cohort=signature)
-            valid = all(g["valid"] == g["requested"] and g["score"] is not None
-                        and not (g["execution"] or {}).get("incomplete")
-                        and not (g["judge_summary"] or {}).get("failures") for g in scores.values())
+            valid = all(task_complete(group) for group in scores.values())
             if not valid:
                 incomplete.append(bench)
             elif args.reference_dir:
@@ -127,7 +126,8 @@ def evaluate(args):
             if valid:
                 write_json(folder / f"{bench}-tasks.json", {"tasks": scores, "cohort": signature})
             write_json(out / "summary.json", summary)
-    print(f"评分结果: {out / 'summary.json'}")
+    print_summary(summary)
+    print(f"评分结果: {out / 'summary.json'}", flush=True)
     if incomplete:
         raise RuntimeError(f"以下基准有未评分样本，详见有效数和 reviews: {', '.join(incomplete)}")
 
