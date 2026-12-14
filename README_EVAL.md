@@ -8,7 +8,7 @@
 | --- | --- |
 | DPG-Bench | 按问题依赖计分的 DPG Score 和各类问题得分 |
 | LongText-Bench | 英文单词、中文字符匹配得分，按语言汇总 |
-| GEdit-Bench | 语义一致性（SC）、感知质量（PQ）和两者的几何平均分，保留语言和编辑类型 |
+| GEdit-Bench | 语义一致性（SC）、感知质量（PQ）和综合得分（Score），合并中英文样本汇报 |
 | Qwen-Image-Bench | Q-Judger 按样本适用维度评估质量、美学、图文对齐、现实保真与创意，满分 100 |
 
 基准名称和评分口径见 [DPG-Bench](https://evalscope.readthedocs.io/en/latest/benchmarks/dpg_bench.html)、[LongText-Bench](https://evalscope.readthedocs.io/en/latest/benchmarks/longtext_bench.html)、[GEdit-Bench](https://github.com/stepfun-ai/Step1X-Edit/blob/main/GEdit-Bench/EVAL.md) 和 [Qwen-Image-Bench](https://github.com/QwenLM/Qwen-Image-Bench)。
@@ -86,7 +86,9 @@ scripts/run_evaluation.sh --run-dir "$BASELINE_RUN" --bench dpg_bench --metrics 
 
 ## 评分结果
 
-评测结束后，终端会汇总本次选中的基准和指标。EvalScope 行的 `Samples` 是有效样本数/请求样本数，`Score` 保留各基准的原始分值。GEdit 和 Qwen-Image-Bench 按语言分行。若浮点参考已有同样本、同裁判的评分，`vs FP` 显示候选分数减浮点分数。缺分显示 `N/A`，评分不完整的组会标记为“未完成”。
+评测结束后，终端会汇总本次选中的基准和指标。EvalScope 行的 `Samples` 是有效样本数/请求样本数，`Score` 保留各基准的原始分值。若浮点参考已有同样本、同裁判的评分，`vs FP` 显示候选分数减浮点分数。缺分显示 `N/A`，评分不完整的组会标记为“未完成”。
+
+GEdit 的中英文结果合为一行，按有效样本数加权汇总 `SC`、`PQ` 和 `Score`。其中 `Score` 先逐图计算 `√(SC × PQ)`，再取平均。`summary.json` 保留各语言的原始分数。Qwen-Image-Bench 仍按语言分行。
 
 启用 LPIPS 或 CLIP 时，表中也会显示均分和对应的配对数或图片数。逐对 LPIPS 分数在 `lpips.jsonl`，逐样本裁判记录在各基准的 `reviews/` 下。
 

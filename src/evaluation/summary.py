@@ -13,6 +13,31 @@ def task_complete(task):
     )
 
 
+def format_score(score):
+    return "N/A" if score is None else f"{score:.4f}"
+
+
+def weighted_mean(values):
+    total = count = 0
+    for score, valid in values:
+        if score is not None:
+            total += score * valid
+            count += valid
+    return total / count if count else None
+
+
+def gedit_breakdown(tasks):
+    names = {"semantic_consistency": "SC", "perceptual_similarity": "PQ"}
+    scores = {"SC": [], "PQ": []}
+    for task in tasks:
+        for metric in task.get("metrics", []):
+            name = metric.get("identity", metric)["name"]
+            if name in names:
+                valid = metric.get("valid", metric.get("num", task["valid"]))
+                scores[names[name]].append((metric["score"], valid))
+    return "  ".join(f"{name}={format_score(weighted_mean(values))}" for name, values in scores.items())
+
+
 def task_breakdown(bench, metrics):
     scores = {}
     for metric in metrics:
@@ -27,10 +52,6 @@ def task_breakdown(bench, metrics):
                 for subset in category["subsets"]:
                     if not subset.get("is_aggregate"):
                         scores[subset["name"]] = subset["score"]
-        elif bench == "gedit":
-            label = {"semantic_consistency": "SC", "perceptual_similarity": "PQ"}.get(identity["name"])
-            if label:
-                scores[label] = metric["score"]
         elif bench in {"dpg_bench", "qwen_image_bench"} and component:
             scores[component] = metric["score"]
 
@@ -46,20 +67,39 @@ def print_summary(summary):
     print("\n评测汇总")
     print(line.format("Benchmark", "Metric", "Samples", "Score", "vs FP"))
     details = []
+
+    def print_task(label, samples, score, delta, complete, breakdown):
+        score = format_score(score)
+        change = "-" if delta is None else f"{delta:+.4f}"
+        status = "" if complete else "  未完成"
+        row = line.format(label, "EvalScope", samples, score, change)
+        if label == "gedit":
+            row += f"  {breakdown}"
+            breakdown += f"  Score={score}"
+        print(row + status)
+        if breakdown:
+            details.append(f"{label:<22}  {breakdown}")
+
     for bench, result in summary["benchmarks"].items():
-        for group, task in result.get("tasks", {}).items():
-            label = bench if group == bench else f"{bench}/{group}"
-            samples = f"{task['valid']}/{task['requested']}"
-            score = "N/A" if task["score"] is None else f"{task['score']:.4f}"
-            delta = result.get("task_delta", {}).get(group)
-            change = "-" if delta is None else f"{delta:+.4f}"
-            status = "" if task_complete(task) else "  未完成"
-            print(line.format(label, "EvalScope", samples, score, change) + status)
-            breakdown = task_breakdown(bench, task.get("metrics", []))
-            if breakdown:
-                if bench == "gedit":
-                    breakdown += f"  Score={score}"
-                details.append(f"{label:<22}  {breakdown}")
+        tasks = result.get("tasks", {})
+        deltas = result.get("task_delta", {})
+        if bench == "gedit" and tasks:
+            groups = tasks.values()
+            valid = sum(task["valid"] for task in groups)
+            requested = sum(task["requested"] for task in groups)
+            complete = all(task_complete(task) for task in groups)
+            # EvalScope 已逐图计算 √(SC × PQ)，按有效样本数合并各语言的总分。
+            score = weighted_mean((task["score"], task["valid"]) for task in groups)
+            delta = None
+            if complete and all(deltas.get(lang) is not None for lang in tasks):
+                delta = weighted_mean((deltas[lang], task["valid"]) for lang, task in tasks.items())
+            print_task(bench, f"{valid}/{requested}", score, delta, complete, gedit_breakdown(groups))
+        else:
+            for group, task in tasks.items():
+                label = bench if group == bench else f"{bench}/{group}"
+                samples = f"{task['valid']}/{task['requested']}"
+                print_task(label, samples, task["score"], deltas.get(group), task_complete(task),
+                           task_breakdown(bench, task.get("metrics", [])))
         if "lpips" in result:
             lpips = result["lpips"]
             print(line.format(bench, f"LPIPS ({lpips['net']})", lpips["pairs"], f"{lpips['mean']:.6f}", "-"))
