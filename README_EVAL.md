@@ -88,7 +88,9 @@ scripts/run_evaluation.sh --run-dir "$BASELINE_RUN" --bench dpg_bench --metrics 
 
 评测结束后，终端会汇总本次选中的基准和指标。EvalScope 行的 `Samples` 是有效样本数/请求样本数，`Score` 保留各基准的原始分值。若浮点参考已有同样本、同裁判的评分，`vs FP` 显示候选分数减浮点分数。缺分显示 `N/A`，评分不完整的组会标记为“未完成”。
 
-GEdit 的中英文结果合为一行，按有效样本数加权汇总 `SC`、`PQ` 和 `Score`。其中 `Score` 先逐图计算 `√(SC × PQ)`，再取平均。`summary.json` 保留各语言的原始分数。Qwen-Image-Bench 仍按语言分行。
+GEdit 在“评测汇总”中合为一行，在“主要分项”中按 `gedit/en` 和 `gedit/cn` 分行列出 `SC`、`PQ` 和 `Score`。各项按有效样本数加权汇总，其中 `Score` 先逐图计算 `√(SC × PQ)`，再取平均。Qwen-Image-Bench 仍按语言分行。
+
+`summary.json` 的 `benchmarks.gedit.overall` 保存合并后的 `score`、`SC`、`PQ`、`valid` 和 `requested`。`benchmarks.gedit.tasks` 保留各语言的原始结果。读取旧报告时，汇总脚本会用各语言结果计算合并分数，原文件保持不变。
 
 启用 LPIPS 或 CLIP 时，表中也会显示均分和对应的配对数或图片数。逐对 LPIPS 分数在 `lpips.jsonl`，逐样本裁判记录在各基准的 `reviews/` 下。
 

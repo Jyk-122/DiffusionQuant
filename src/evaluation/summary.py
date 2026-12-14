@@ -1,4 +1,4 @@
-"""打印一次评测的基准分数，也可直接读取已保存的 summary.json。"""
+"""汇总并打印基准分数，也可直接读取已保存的 summary.json。"""
 import argparse
 import json
 from pathlib import Path
@@ -26,7 +26,8 @@ def weighted_mean(values):
     return total / count if count else None
 
 
-def gedit_breakdown(tasks):
+def gedit_scores(tasks):
+    """按各指标的有效样本数合并 GEdit 语言组。"""
     names = {"semantic_consistency": "SC", "perceptual_similarity": "PQ"}
     scores = {"SC": [], "PQ": []}
     for task in tasks:
@@ -35,7 +36,18 @@ def gedit_breakdown(tasks):
             if name in names:
                 valid = metric.get("valid", metric.get("num", task["valid"]))
                 scores[names[name]].append((metric["score"], valid))
-    return "  ".join(f"{name}={format_score(weighted_mean(values))}" for name, values in scores.items())
+    return {
+        "requested": sum(task["requested"] for task in tasks),
+        "valid": sum(task["valid"] for task in tasks),
+        # EvalScope 已逐图计算 √(SC × PQ)，直接合并各语言的总分。
+        "score": weighted_mean((task["score"], task["valid"]) for task in tasks),
+        "SC": weighted_mean(scores["SC"]),
+        "PQ": weighted_mean(scores["PQ"]),
+    }
+
+
+def gedit_breakdown(scores):
+    return f"SC={format_score(scores['SC'])}  PQ={format_score(scores['PQ'])}"
 
 
 def task_breakdown(bench, metrics):
@@ -68,38 +80,39 @@ def print_summary(summary):
     print(line.format("Benchmark", "Metric", "Samples", "Score", "vs FP"))
     details = []
 
-    def print_task(label, samples, score, delta, complete, breakdown):
-        score = format_score(score)
+    def print_task(label, task, delta, complete):
+        samples = f"{task['valid']}/{task['requested']}"
+        score = format_score(task["score"])
         change = "-" if delta is None else f"{delta:+.4f}"
         status = "" if complete else "  未完成"
         row = line.format(label, "EvalScope", samples, score, change)
         if label == "gedit":
-            row += f"  {breakdown}"
-            breakdown += f"  Score={score}"
+            row += f"  {gedit_breakdown(task)}"
         print(row + status)
-        if breakdown:
-            details.append(f"{label:<22}  {breakdown}")
 
     for bench, result in summary["benchmarks"].items():
         tasks = result.get("tasks", {})
         deltas = result.get("task_delta", {})
         if bench == "gedit" and tasks:
-            groups = tasks.values()
-            valid = sum(task["valid"] for task in groups)
-            requested = sum(task["requested"] for task in groups)
-            complete = all(task_complete(task) for task in groups)
-            # EvalScope 已逐图计算 √(SC × PQ)，按有效样本数合并各语言的总分。
-            score = weighted_mean((task["score"], task["valid"]) for task in groups)
+            # 旧版 summary.json 只保存了各语言的结果。
+            overall = result.get("overall") or gedit_scores(tasks.values())
+            complete = all(task_complete(task) for task in tasks.values())
             delta = None
             if complete and all(deltas.get(lang) is not None for lang in tasks):
                 delta = weighted_mean((deltas[lang], task["valid"]) for lang, task in tasks.items())
-            print_task(bench, f"{valid}/{requested}", score, delta, complete, gedit_breakdown(groups))
+            print_task(bench, overall, delta, complete)
+            for lang in ("en", "cn"):
+                if lang in tasks:
+                    label = f"gedit/{lang}"
+                    scores = gedit_scores([tasks[lang]])
+                    details.append(f"{label:<22}  {gedit_breakdown(scores)}  Score={format_score(scores['score'])}")
         else:
             for group, task in tasks.items():
                 label = bench if group == bench else f"{bench}/{group}"
-                samples = f"{task['valid']}/{task['requested']}"
-                print_task(label, samples, task["score"], deltas.get(group), task_complete(task),
-                           task_breakdown(bench, task.get("metrics", [])))
+                print_task(label, task, deltas.get(group), task_complete(task))
+                breakdown = task_breakdown(bench, task.get("metrics", []))
+                if breakdown:
+                    details.append(f"{label:<22}  {breakdown}")
         if "lpips" in result:
             lpips = result["lpips"]
             print(line.format(bench, f"LPIPS ({lpips['net']})", lpips["pairs"], f"{lpips['mean']:.6f}", "-"))

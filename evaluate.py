@@ -9,7 +9,7 @@ from pathlib import Path
 
 from src.utils import file_digest, fingerprint, read_jsonl, write_json
 from src.benchmarks import SUBSETS
-from src.evaluation.summary import print_summary, task_complete
+from src.evaluation.summary import gedit_scores, print_summary, task_complete
 
 
 def load_run(folder, benches, ids=None):
@@ -70,7 +70,7 @@ def judge_settings(bench, args):
                         "max_tokens": 4096,
                         "stream": True,
                         "extra_body": {
-                            "chat_template_kwargs": {"enable_thinking": False}
+                            "chat_template_kwargs": {"enable_thinking": True}
                         }
                     }
                 }
@@ -83,7 +83,7 @@ def judge_settings(bench, args):
                     "max_tokens": 4096,
                     "stream": True,
                     "extra_body": {
-                        "chat_template_kwargs": {"enable_thinking": True}
+                        "chat_template_kwargs": {"enable_thinking": False}
                     }
                 }
             }
@@ -138,6 +138,8 @@ def evaluate(args):
                             for r in rows)
             signature = fingerprint([cohort, settings, summary["evalscope"]])
             result.update(tasks=scores, cohort=signature)
+            if bench == "gedit":
+                result["overall"] = gedit_scores(scores.values())
             valid = all(task_complete(group) for group in scores.values())
             if not valid:
                 incomplete.append(bench)
