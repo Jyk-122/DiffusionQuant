@@ -57,12 +57,36 @@ def paired_rows(candidate, reference):
 
 def judge_settings(bench, args):
     if bench == "qwen_image_bench":
-        return {"model_id": args.qwen_judge_model, "api_url": args.qwen_judge_url, "revision": args.qwen_judge_revision,
-                "generation_config": {"seed": 42, "temperature": 0, "top_p": 1.0, "top_k": 1,
-                                      "repetition_penalty": 1.05, "max_tokens": 4096,
-                                      "extra_body": {"chat_template_kwargs": {"enable_thinking": True}}}}
-    return {"model_id": args.judge_model, "api_url": args.judge_url, "revision": args.judge_revision,
-            "generation_config": {"temperature": 0, "max_tokens": 32768}}
+        return {
+                    "model_id": args.qwen_judge_model,
+                    "api_url": args.qwen_judge_url,
+                    "revision": args.qwen_judge_revision,
+                    "generation_config": {
+                        "seed": 42,
+                        "temperature": 0,
+                        "top_p": 1.0,
+                        "top_k": 1,
+                        "repetition_penalty": 1.05,
+                        "max_tokens": 4096,
+                        "stream": True,
+                        "extra_body": {
+                            "chat_template_kwargs": {"enable_thinking": False}
+                        }
+                    }
+                }
+    return {
+                "model_id": args.judge_model,
+                "api_url": args.judge_url,
+                "revision": args.judge_revision,
+                "generation_config": {
+                    "temperature": 0,
+                    "max_tokens": 4096,
+                    "stream": True,
+                    "extra_body": {
+                        "chat_template_kwargs": {"enable_thinking": True}
+                    }
+                }
+            }
 
 
 def evaluate(args):
