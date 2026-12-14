@@ -12,7 +12,7 @@ from evalscope.api.registry import BENCHMARK_REGISTRY, register_benchmark
 from evalscope.benchmarks.image_edit.gedit.gedit_adapter import GEditAdapter
 from evalscope.benchmarks.text2image.dpg_bench_adapter import DPGBenchAdapter
 
-from src.artifacts import write_jsonl
+from src.utils import write_jsonl
 
 
 class FinalAnswerContract(OutputContract):

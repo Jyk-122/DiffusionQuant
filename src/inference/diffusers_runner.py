@@ -1,4 +1,4 @@
-"""Qwen-Image-2.1-Turbo 浮点推理。共用目录只缓存随机噪声与编辑原图。"""
+"""Qwen-Image-2.1-Turbo 浮点与量化模拟推理。共用目录只缓存随机噪声与编辑原图。"""
 import os
 from functools import wraps
 from importlib.metadata import version
@@ -13,7 +13,9 @@ from filelock import FileLock
 from PIL import Image
 from safetensors.torch import load_file, save_file
 
-from src.artifacts import atomic_path, file_digest, fingerprint, write_jsonl
+from src.inference.quant_activation import use_activation_qdq
+from src.inference.quant_weight import apply_weight_qdq, load_quantized_weights
+from src.utils import atomic_path, file_digest, fingerprint, write_jsonl
 
 
 def inference_sigmas(checkpoint_sigmas, num_steps):
@@ -33,6 +35,9 @@ def fp32_norm_forward(forward):
 def load_pipeline(args):
     path = Path(args.model).expanduser().resolve(strict=True)
     pipe = QwenImage21Pipeline.from_pretrained(path, dtype=getattr(torch, args.dtype), local_files_only=True)
+    quant = args.quantization
+    if quant["weight_paths"]:
+        quant["loaded_weights"] = load_quantized_weights(pipe, quant["weight_paths"])
     pipe.text_encoder.set_attn_implementation("sdpa")
     for component in (pipe.transformer, pipe.text_encoder, pipe.vae):
         component.eval()
@@ -47,6 +52,8 @@ def load_pipeline(args):
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.backends.cudnn.allow_tf32 = False
     pipe.to(args.device)
+    if quant["weights"]:
+        quant["weight_keys"] = apply_weight_qdq(pipe, quant["weights"])
     processor_files = sorted(p for p in (path / "processor").rglob("*") if p.is_file())
     sampling = {
         "processor": fingerprint([(str(p.relative_to(path)), file_digest(p)) for p in processor_files]),
@@ -113,10 +120,23 @@ def generate_sample(pipe, sample, args, sampling_id):
 @torch.inference_mode()
 def generate(pipe, samples, args, sampling_id):
     rows = []
-    with attention_backend("native"), torch.nn.attention.sdpa_kernel(torch.nn.attention.SDPBackend.MATH):
+    activation = args.quantization["activation"] if samples else {}
+    with (
+        attention_backend("native"),
+        torch.nn.attention.sdpa_kernel(torch.nn.attention.SDPBackend.MATH),
+        use_activation_qdq(pipe, activation) as calls,
+    ):
+        for component, config in activation.items():
+            print(f"{component} 激活 QDQ {config['format']} 分块 {config['block_shape']}", flush=True)
         for i, sample in enumerate(samples, 1):
             print(f"[{i}/{len(samples)}] {sample['bench']}/{sample['subset']} {sample['source_id']}", flush=True)
             rows.extend(generate_sample(pipe, sample, args, sampling_id))
+    for component in activation:
+        counts = [n for name, n in calls.items() if name.startswith(component + ".")]
+        print(f"{component} 激活 QDQ 命中 {sum(n > 0 for n in counts)}/{len(counts)} 层，共 {sum(counts)} 次")
+        if not any(counts):
+            raise RuntimeError(f"{component} 未执行任何激活 QDQ，请检查前向路径")
     manifest = args.run_dir / "samples.jsonl"
     write_jsonl(manifest, rows)
     print(f"{manifest}  共 {len(rows)} 张")
+    return calls

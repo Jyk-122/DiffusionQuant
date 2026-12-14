@@ -2,9 +2,9 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-export CUDA_VISIBLE_DEVICES=0
+export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
 
-# 在这里改成本机路径。相对路径从项目根目录算起。
+# 在这里改成本机路径。run_quant.sh 也使用以下推理设置，相对路径从项目根目录算起。
 args=(
   --model "/data3/jiangyikun/AIGC/models/Qwen-Image-2.1-Turbo"
   --data-dir "datasets"
@@ -12,7 +12,7 @@ args=(
   --shared-dir "outputs/shared"        # 浮点与量化运行共用的噪声和编辑原图
   --run-dir "outputs/runs/baseline"    # 目录前缀，推理时自动加时间戳
 
-  --device cuda                       # 可指定 cuda:0、cuda:1 等
+  --device cuda                       # 例如 CUDA_VISIBLE_DEVICES=1 scripts/run_baseline.sh
   --dtype float16                     # float16 或 bfloat16
   --resolution 1024
   --num-inference-steps 8             # 测 4 步时改成 4

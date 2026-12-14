@@ -1,12 +1,13 @@
-"""按子集配额生成 Qwen-Image-2.1-Turbo 的浮点对照图。"""
+"""按子集配额运行 Qwen-Image-2.1-Turbo 浮点或量化模拟推理。"""
 import argparse
 import json
 from datetime import datetime
 from itertools import count
 from pathlib import Path
 
-from src.artifacts import fingerprint, write_json
 from src.benchmarks import SUBSETS, read_quotas, select_samples
+from src.inference.quant_config import add_quantization_args, quantization_config
+from src.utils import fingerprint, write_json
 
 
 def create_run_dir(prefix):
@@ -30,14 +31,15 @@ def read_model_config(model_dir):
     return {"source": str(model_dir), "files": files}
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mode", choices=("baseline", "quant"), help="默认按量化参数选择，baseline 强制关闭全部量化")
     parser.add_argument("--num-inference-steps", type=int, default=8, help="去噪步数，默认 8")
     parser.add_argument("--subsets", type=Path, default=Path("configs/subsets.json"), help="各基准的逐子集配额 JSON")
     parser.add_argument("--bench", nargs="+", choices=list(SUBSETS), help="本次要生成的基准")
     parser.add_argument("--data-dir", type=Path, default=Path("datasets"), help="本地评测集根目录，默认 datasets")
     parser.add_argument("--shared-dir", type=Path, default=Path("outputs/shared"))
-    parser.add_argument("--run-dir", type=Path, default=Path("outputs/runs/baseline"),
+    parser.add_argument("--run-dir", type=Path,
                         help="输出目录前缀，例如 outputs/runs/baseline，运行时自动追加时间戳")
     parser.add_argument("--sample-seed", type=int, default=42, help="仅控制子集内抽样")
     parser.add_argument("--seeds", type=int, nargs="+", default=[42], help="每条样本的生成种子列表")
@@ -45,18 +47,31 @@ def main():
     parser.add_argument("--dtype", choices=["float16", "bfloat16"], default="float16")
     parser.add_argument("--device", default="cuda", help="推理设备，默认 cuda，可指定 cuda:0 等卡号")
     parser.add_argument("--resolution", type=int, default=1024, help="32 的正整数倍，编辑随原图宽高比")
-    args = parser.parse_args()
+    add_quantization_args(parser, weight_files=True)
+    args = parser.parse_args(argv)
+    try:
+        args.quantization = quantization_config(args)
+    except (ValueError, FileNotFoundError) as error:
+        parser.error(str(error))
+    args.mode = "quant" if any(args.quantization.values()) else "baseline"
+    if args.run_dir is None:
+        args.run_dir = Path("outputs/runs") / args.mode
     if args.num_inference_steps < 1:
         parser.error("num_inference_steps 必须是正整数")
     if args.resolution <= 0 or args.resolution % 32 or len(args.seeds) != len(set(args.seeds)):
         parser.error("resolution 必须是 32 的正整数倍，seeds 不可重复")
     if args.run_dir.name in {"", ".."}:
         parser.error("--run-dir 的最后一级需要是方法名，例如 outputs/runs/baseline")
+    return args
+
+
+def main(argv=None):
+    args = parse_args(argv)
     quotas = read_quotas(args.subsets)
     if args.bench:
         missing = set(args.bench) - quotas.keys()
         if missing:
-            parser.error(f"配额文件中没有所选基准 {', '.join(sorted(missing))}")
+            raise SystemExit(f"配额文件中没有所选基准 {', '.join(sorted(missing))}")
         quotas = {bench: quotas[bench] for bench in args.bench}
     args.data_dir = args.data_dir.resolve()
     args.shared_dir = args.shared_dir.resolve()
@@ -70,12 +85,19 @@ def main():
     args.run_dir = create_run_dir(args.run_dir)
     print(f"本次运行目录 {args.run_dir}", flush=True)
     write_json(args.run_dir / "model_config.json", model_config)
-    write_json(args.run_dir / "inference_config.json", {
+    # 量化是实验变量，不进入配对评测共用的 sampling_id。
+    config = {
         **sampling, "device": args.device, "dtype": args.dtype, "resolution": args.resolution,
         "num_inference_steps": args.num_inference_steps, "sample_seed": args.sample_seed, "seeds": args.seeds,
         "quotas": quotas, "data_dir": str(args.data_dir), "shared_dir": str(args.shared_dir),
-    })
-    generate(pipe, samples, args, fingerprint(sampling))
+        "mode": args.mode, "quantization": args.quantization,
+    }
+    config_path = args.run_dir / "inference_config.json"
+    write_json(config_path, config)
+    calls = generate(pipe, samples, args, fingerprint(sampling))
+    if args.quantization["activation"]:
+        args.quantization["activation_calls"] = calls
+        write_json(config_path, config)
 
 
 if __name__ == "__main__":

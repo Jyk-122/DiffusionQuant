@@ -7,7 +7,7 @@ import torch
 from PIL import Image
 from torchvision.transforms.functional import to_tensor
 
-from src.artifacts import write_jsonl
+from src.utils import write_jsonl
 
 
 def image_tensor(path, device):

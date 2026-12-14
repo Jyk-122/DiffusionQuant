@@ -5,7 +5,7 @@ import torch
 from PIL import Image
 from transformers import CLIPModel, CLIPProcessor
 
-from src.artifacts import write_jsonl
+from src.utils import write_jsonl
 
 
 @torch.inference_mode()

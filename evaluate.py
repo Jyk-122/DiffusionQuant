@@ -7,7 +7,7 @@ from datetime import datetime
 from importlib.metadata import version
 from pathlib import Path
 
-from src.artifacts import file_digest, fingerprint, read_jsonl, write_json
+from src.utils import file_digest, fingerprint, read_jsonl, write_json
 from src.benchmarks import SUBSETS
 from src.evaluation.summary import print_summary, task_complete
 

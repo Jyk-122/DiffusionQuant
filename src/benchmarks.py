@@ -4,7 +4,7 @@ import json
 from collections import defaultdict, deque
 from pathlib import Path
 
-from src.artifacts import atomic_path, file_digest, fingerprint, read_jsonl
+from src.utils import atomic_path, file_digest, fingerprint, read_jsonl
 
 
 EDIT_TASKS = (
