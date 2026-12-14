@@ -1,7 +1,8 @@
 """读取本地评测集并按子集抽样。相同配额和采样种子产生相同的样本顺序。"""
 import hashlib
 import json
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
+from itertools import islice
 from pathlib import Path
 
 from src.utils import atomic_path, file_digest, fingerprint, read_jsonl
@@ -30,7 +31,8 @@ def read_quotas(path):
         for subset, count in groups.items():
             if subset not in SUBSETS[bench]:
                 raise ValueError(f"{bench} 不含子集 {subset}。可选: {sorted(SUBSETS[bench])}")
-            if type(count) is not int or count < 0:
+            counts = count.values() if bench == "longtext_bench" and isinstance(count, dict) else [count]
+            if any(type(n) is not int or n < 0 for n in counts):
                 raise ValueError(f"{bench}/{subset} 的配额必须为非负整数")
     return quotas
 
@@ -69,11 +71,7 @@ def edit_catalog(folder):
     return catalog, dataset.select_columns(["input_image"])
 
 
-def sample_subset(rows, count, seed, bench, subset):
-    if count > len(rows):
-        raise ValueError(f"{bench}/{subset}: 请求 {count} 条，只有 {len(rows)} 条")
-    if len({r["source_id"] for r in rows}) != len(rows):
-        raise ValueError(f"{bench}/{subset}: source_id 重复")
+def sampling_order(rows, seed, bench, subset):
     groups = defaultdict(list)
     for row in rows:
         group = ()
@@ -88,11 +86,34 @@ def sample_subset(rows, count, seed, bench, subset):
         deque(sorted(groups[g], key=lambda r: fingerprint([salt, r["source_id"]])))
         for g in sorted(groups, key=lambda g: fingerprint([salt, g]))
     )
-    for _ in range(count):
+    while queues:
         queue = queues.popleft()
         yield queue.popleft()
         if queue:
             queues.append(queue)
+
+
+def sample_subset(rows, count, seed, bench, subset):
+    if len({r["source_id"] for r in rows}) != len(rows):
+        raise ValueError(f"{bench}/{subset}: source_id 重复")
+    ordered = sampling_order(rows, seed, bench, subset)
+    if isinstance(count, int):
+        if count > len(rows):
+            raise ValueError(f"{bench}/{subset}: 请求 {count} 条，只有 {len(rows)} 条")
+        yield from islice(ordered, count)
+        return
+
+    # LongText 仍按原来的语言和长短档顺序抽样，只跳过配额已满的场景。
+    available = Counter(row["category"] for row in rows)
+    for category, n in count.items():
+        if n > available[category]:
+            raise ValueError(f"{bench}/{subset}/{category}: 请求 {n} 条，只有 {available[category]} 条")
+    remaining = count.copy()
+    for row in ordered:
+        category = row["category"]
+        if remaining.get(category, 0):
+            remaining[category] -= 1
+            yield row
 
 
 def select_samples(quotas, data_dir, shared_dir, seed):
@@ -114,6 +135,8 @@ def select_samples(quotas, data_dir, shared_dir, seed):
         elif bench == "qwen_image_bench":
             by_subset = qwen_records(folder, active)
         for subset, count in active.items():
+            if isinstance(count, dict) and not any(count.values()):
+                continue
             rows = by_subset[subset] if by_subset is not None else list(prompt_records(bench, subset, folder))
             for row in sample_subset(rows, count, seed, bench, subset):
                 row = dict(row, bench=bench, subset=subset)

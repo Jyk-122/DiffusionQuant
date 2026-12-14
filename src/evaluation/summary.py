@@ -57,6 +57,8 @@ def print_summary(summary):
             print(line.format(label, "EvalScope", samples, score, change) + status)
             breakdown = task_breakdown(bench, task.get("metrics", []))
             if breakdown:
+                if bench == "gedit":
+                    breakdown += f"  Score={score}"
                 details.append(f"{label:<22}  {breakdown}")
         if "lpips" in result:
             lpips = result["lpips"]

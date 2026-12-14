@@ -26,7 +26,7 @@ datasets/qwen_image_bench/qwen_image_bench_hf_v0518.jsonl
 | 基准 | 完整规模 | 默认抽样 |
 | --- | --- | --- |
 | DPG-Bench | 1,065 条英文提示词，14,392 个原子问题 | `default` 64 条 |
-| LongText-Bench | 英文、中文各 160 条 | `en`、`zh` 各 32 条 |
+| LongText-Bench | 英文、中文各 160 条 | 每种语言 8 个场景各 4 条，共 64 条 |
 | GEdit-Bench | 606 个编辑案例，每个有中、英文指令 | 22 个语言和任务组合各取 4 条，共 88 条 |
 | Qwen-Image-Bench | 1,000 条双语提示词 | `cn`、`en` 各 32 条 |
 
@@ -41,9 +41,24 @@ datasets/qwen_image_bench/qwen_image_bench_hf_v0518.jsonl
 }
 ```
 
-省略或设为 0 的子集会跳过，请求条数超过实际容量会报错。DPG 的问题类型可以重叠，抽样单位是 `default` 里的提示词。LongText 在每种语言内轮流选取不同场景和长短档。GEdit 的配额按“指令语言/编辑类型”分别生效，中文指令的键是 `cn`。固定 `--sample-seed` 时，扩大某个子集的配额会保留原先选中的样本。`--seeds 42 43` 则为每条样本生成两张图。
+省略或设为 0 的子集会跳过，请求条数超过实际容量会报错。DPG 的问题类型可以重叠，抽样单位是 `default` 里的提示词。GEdit 的配额按“指令语言/编辑类型”分别生效，中文指令的键是 `cn`。固定 `--sample-seed` 时，扩大某个子集的配额会保留原先选中的样本。`--seeds 42 43` 则为每条样本生成两张图。
 
 Qwen 的官方划分是 `default`，每个 ID 同时提供中文和英文提示词。本项目允许分别设置中、英文配额，每种语言按提示词是否带现实保真、创意标签轮流抽样。一张图可覆盖多个评分维度。单独生成这个基准时传入 `--bench qwen_image_bench`。
+
+### LongText 按语言和场景抽样
+
+在 `configs/subsets.json` 中，`en`、`zh` 各自可以填总条数，也可以按场景指定条数。填总数时，在场景和长短档之间轮流抽样。填场景时，只抽列出的场景，每个场景内仍轮流取短文本和长文本。以下配置只选三个场景，每种语言仍取 32 条。
+
+```json
+{
+  "longtext_bench": {
+    "en": {"poster": 11, "dialogue": 11, "slide": 10},
+    "zh": {"poster": 11, "dialogue": 11, "slide": 10}
+  }
+}
+```
+
+配额在推理时生效。评分时沿用 `samples.jsonl` 里的语言（`subset`）和场景（`category`）。在[官方数据集](https://huggingface.co/datasets/X-Omni/LongText-Bench)上，固定抽样种子时，默认每种语言每个场景取 4 条，与原来的 `{"en": 32, "zh": 32}` 选出的样本和顺序相同。调整配额后做 LPIPS 时，浮点参考需覆盖量化运行中的所有样本。
 
 ## 生成浮点对照
 

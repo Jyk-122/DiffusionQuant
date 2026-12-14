@@ -1,6 +1,9 @@
 {
   "dpg_bench": {"default": 64},
-  "longtext_bench": {"en": 32, "zh": 32},
+  "longtext_bench": {
+    "en": {"sign": 4, "label": 4, "print": 4, "webpage": 4, "slide": 4, "poster": 4, "caption": 4, "dialogue": 4},
+    "zh": {"sign": 4, "label": 4, "print": 4, "webpage": 4, "slide": 4, "poster": 4, "caption": 4, "dialogue": 4}
+  },
   "gedit": {
     "en/background_change": 4,
     "en/color_alter": 4,

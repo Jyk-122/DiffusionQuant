@@ -62,7 +62,7 @@ def judge_settings(bench, args):
                                       "repetition_penalty": 1.05, "max_tokens": 4096,
                                       "extra_body": {"chat_template_kwargs": {"enable_thinking": True}}}}
     return {"model_id": args.judge_model, "api_url": args.judge_url, "revision": args.judge_revision,
-            "generation_config": {"temperature": 0, "max_tokens": 1024}}
+            "generation_config": {"temperature": 0, "max_tokens": 32768}}
 
 
 def evaluate(args):
