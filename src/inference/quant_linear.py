@@ -50,11 +50,11 @@ def _linear_pre_hook(module, args, kwargs, *, block_shape, calls, name):
     return args, dict(kwargs, input=x_hat)
 
 
-def register_linear_hooks(model, component, config, hooks, calls):
+def linear_activation_hooks(model, component, config, calls):
     shape = config["block_shape"]
     layers = matching_linears(model, config["module_pattern"], shape)
     for path, layer in layers.items():
         name = f"{component}.{path}"
         calls[name] = 0
         hook = partial(_linear_pre_hook, block_shape=shape, calls=calls, name=name)
-        hooks.enter_context(layer.register_forward_pre_hook(hook, with_kwargs=True))
+        yield layer, hook

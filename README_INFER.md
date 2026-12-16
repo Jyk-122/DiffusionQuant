@@ -2,7 +2,7 @@
 
 用 Qwen-Image-2.1-Turbo 生成浮点对照图和量化实验图。按当前 [子集配额](configs/subsets.json) 运行全部四个基准时，每组配置每个种子生成 **280 张图**。
 
-## 准备环境与数据
+## 准备环境
 
 使用 Python 3.11 或更高版本，先安装与设备匹配的 PyTorch 和 torchvision，再安装项目依赖。
 
@@ -10,6 +10,22 @@
 python -m pip install -r requirements.txt
 export PYTHON="$(command -v python)"
 ```
+
+## 服务器单图推理
+
+在项目根目录运行 [example.py](example.py)，只需本地模型和[量化配置](configs/qwen_image_2_1_turbo.example.yaml)。默认用 CUDA、FP16、512×512、8 步和 seed 42。模型路径与服务器脚本相同，可用 `--model` 覆盖。
+
+```bash
+python example.py
+python example.py --mode baseline
+python example.py --prompt "一只坐在窗台上的橘猫" --num-inference-steps 4
+```
+
+每次只生成一张图，写到 `outputs/example/quant.png` 或 `outputs/example/baseline.png`。同模式重跑会覆盖图片。固定 seed 和分辨率时使用相同的 CPU FP32 初始噪声。
+
+单图和基准推理都用 [load_pipeline](src/inference/pipeline.py) 加载模型，按 YAML 重建一次权重并注册激活量化。启用激活量化后，`quantization["activation_calls"]` 中各层的计数从 0 开始，每次前向按当前输入量化并更新计数。生图结束后量化仍然生效。切换配置或运行浮点基线时，重新加载模型。
+
+## 准备基准数据
 
 将从 Hugging Face 或 ModelScope 下载的数据集分别放到 `--data-dir` 下对应的基准子目录，保留各自的文件名和目录结构。默认布局如下。
 

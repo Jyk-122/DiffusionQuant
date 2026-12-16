@@ -45,9 +45,11 @@ Mac 单图与服务器共用量化参数、目标层筛选、权重重建和激�
 | --- | --- |
 | `src/formats/q4_0.py`、`src/formats/q8_0.py` | 对逻辑矩阵做参考量化和反量化，共用同一套权重与激活数值规则。Q4 的字节打包与解包在需要导出时补充 |
 | `src/algorithms/` | 实现权重量化算法并导出组件。基础算法直接调用格式层，高级算法按自己的目标优化码和 scale，共用一个导出实现 |
-| `src/inference/diffusers_runner.py` | 装配并执行 Diffusers 管线，在模型加载和生图时调用统一量化入口 |
+| `example.py` | 从一条提示词生成一张图 |
+| `generate.py` | 按基准配额选样，管理公共噪声、编辑输入、批量生图和运行记录 |
+| `src/inference/pipeline.py` | 单图与基准共用的模型加载、推理精度、采样步序和权重、激活量化 |
 | `src/inference/quant_config.py` | 读取 YAML，将 `dit` 映射到 `transformer`，解析 Linear 分块与 VAE 的逐层 profile |
-| `src/inference/quant.py` | 统一分发一次性权重重建和动态激活量化，负责退出时清理 |
+| `src/inference/quant.py` | 按算子类型重建权重并注册动态激活量化 |
 | `src/inference/quant_linear.py` | 筛选 Linear、逐层重建完整权重并通过输入 hook 动态量化激活 |
 | `src/inference/quant_conv2d.py` | 解析卷积布局、重建权重、展开窗口、量化激活并完成矩阵乘 |
 | `src/evaluation/` | 在服务器上对已生成的图像做离线评测 |
@@ -127,12 +129,14 @@ Q8_0 存在一个已复现的 FP16 边界。对 `[65504, 0, …, 0]`，存储的
 
 ## 推理参数与前向准备
 
-`scripts/run_quant.sh` 复用 `scripts/run_baseline.sh` 的采样参数。两个运行入口从同一份 YAML 生成生效的 `weights` 和 `activation`。VAE 的逐层配置分别保存在 `weights.vae.layers` 和 `activation.vae.layers`。两个映射均为空时使用浮点基线。具体命令见[推理说明](README_INFER.md#运行量化实验)。
+`example.py` 和 `generate.py` 都用 `pipe = load_pipeline(...)` 加载模型。加载时按 YAML 中的 `weights` 和 `activation` 配置权重与激活，两个映射均为空时使用浮点基线。VAE 的逐层配置分别保存在 `weights.vae.layers` 和 `activation.vae.layers`。具体命令见[推理说明](README_INFER.md#运行量化实验)。
 
 | 时机 | `quant.py` 的调用入口 | 行为 |
 | --- | --- | --- |
 | 模型载入并移到目标设备后 | `apply_weight_qdq(pipe, weights)` | 按算子分发，保留参数对象、设备和运行精度。后续样本和去噪步复用重建值 |
-| 样本循环外 | `with use_activation_qdq(pipe, activation) as calls` | Linear 注册输入 hook，Conv2d 临时替换实例的二维卷积计算。正常退出或报错时都恢复 |
+| `load_pipeline` 返回前 | `quantization["activation_calls"] = apply_activation_qdq(pipe, activation)` | Linear 注册输入 hook，Conv2d 替换实例的二维卷积计算。每次前向量化当前输入并更新返回字典中的计数 |
+
+每条管线只注册一次激活量化。生图时用 `with inference_context():` 统一推理模式和注意力后端。离开这个上下文后，权重和激活量化设置继续生效。更换量化配置时重新加载模型。
 
 `inference_config.json` 记录实际分组、重建权重名、激活分块、K 排列与每个激活量化目标的调用次数。`sampling_id` 只标识配对评测共用的采样条件。
 
@@ -177,7 +181,7 @@ Qwen3-VL 视觉分支的 `model.visual.patch_embed.proj` 是 `Conv3d`，本地�
 
 ### 激活按 im2col 的结果分块
 
-关闭激活量化时，原始卷积直接使用浮点输入。开启时只临时替换选中实例的 `_conv_forward`，保留 Qwen 子类外层的时间维处理、缓存检查与显式填充。内部按当前 padding、stride 和 dilation 构造窗口视图，K 排列由权重和激活共用。每个样本、每个卷积组独立生成 `[Hout × Wout, Cin × Kh × Kw]` 矩阵，输出行号为 `oh × Wout + ow`。重叠窗口中的同一像素可能被不同的 scale 重建。
+关闭激活量化时，原始卷积直接使用浮点输入。开启时只替换选中实例的 `_conv_forward`，保留 Qwen 子类外层的时间维处理、缓存检查与显式填充。内部按当前 padding、stride 和 dilation 构造窗口视图，K 排列由权重和激活共用。每个样本、每个卷积组独立生成 `[Hout × Wout, Cin × Kh × Kw]` 矩阵，输出行号为 `oh × Wout + ow`。重叠窗口中的同一像素可能被不同的 scale 重建。
 
 先完整展开 im2col 矩阵，再沿 `M = Hout × Wout` 分批执行 Q8_0 重建和浮点矩阵乘。每批可以跨越图像行，非末批的行数为 `m` 的整数倍，只有末批可能包含不足 `m` 行的量化块。每批结果加上对应输出通道的 bias，写入输出矩阵的同一段 M 区间，最后还原图像维度。分组及开关见[卷积量化配置](README_INFER.md#vae-卷积量化)。
 
@@ -229,8 +233,8 @@ LLMQuant 的 vLLM 插件在选定投影等位置对输入做激活 QDQ。其 Q8N
 | 零值与极值 | 全零块的 Q4 码为 8，Q8 码为 0，均重建为零。Q4 同块依次放 `+8、-8`，其余为零，预期 `d=-1`，前两码为 `0、15`，重建为 `+8、-7`。交换两项应改变 scale 符号 |
 | 舍入与精度 | Q8 同块放 `127、0.5、-0.5`，其余为零，预期前三码为 `127、1、-1`。另选 FP16 无法精确存储的 scale，核对编码用 FP32 倒数、重建用已存 scale，并覆盖前述溢出样例 |
 | 权重 QDQ | 每层 Linear 对完整矩阵做一次 QDQ，写回后保留原参数对象、数据类型和 bias。Conv2d 整层重建与逐元素分组结果一致。相同 Q4 配置可与现有 LLMQuant 对照 |
-| 激活 QDQ | 用幅值不同的两份输入连续调用同一个 Linear，逐次与手动 Q8_0 QDQ 后的 Linear 输出比较。核对每次重新计算 scale、只执行一次输入 QDQ、移除 hook 后恢复浮点路径。默认 `Q @ K.T` 和 `P @ V` 的输入 QDQ 次数均为零 |
-| 卷积激活 | 与完整展开后逐样本、逐组、逐块 QDQ 的结果对照。检查两种 K 排列、分批边界、显式填充、偏置和退出恢复 |
+| 激活 QDQ | 用幅值不同的两份输入连续调用同一个 Linear，逐次与手动 Q8_0 QDQ 后的 Linear 输出比较。核对每次重新计算 scale、只执行一次输入 QDQ、调用计数随前向累加。默认 `Q @ K.T` 和 `P @ V` 的输入 QDQ 次数均为零 |
+| 卷积激活 | 与完整展开后逐样本、逐组、逐块 QDQ 的结果对照。检查两种 K 排列、分批边界、显式填充、偏置和各层计数 |
 | 本地生图 | 按上文的对照组合固定 prompt、seed、初始噪声和采样设置。仅在文本编码器保持浮点时固定文本特征。按组件记录权重与激活格式、各自的分块和命中的层。图片用于观察误差，格式正确性以张量对拍为准 |
 
 若发现与参考实现存在影响数值的差异，保留最小输入、预期值、实际值与影响范围，定位到分块、编码、scale 存储或反量化中的具体步骤。

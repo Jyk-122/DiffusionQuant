@@ -1,8 +1,6 @@
-"""统一分发一次性的权重 QDQ，管理动态激活量化的生效范围。"""
-from contextlib import ExitStack, contextmanager
-
-from src.inference.quant_conv2d import apply_conv2d_weight_qdq, register_conv2d_forward
-from src.inference.quant_linear import apply_linear_weight_qdq, register_linear_hooks
+"""按算子类型重建权重、注册动态激活量化。"""
+from src.inference.quant_conv2d import apply_conv2d_weight_qdq, conv2d_activation_forwards
+from src.inference.quant_linear import apply_linear_weight_qdq, linear_activation_hooks
 
 
 def apply_weight_qdq(pipe, weights):
@@ -23,17 +21,23 @@ def apply_weight_qdq(pipe, weights):
     return keys
 
 
-@contextmanager
-def use_activation_qdq(pipe, activation):
-    """即使注册或推理中途报错，也要恢复模型原有的前向。"""
+def apply_activation_qdq(pipe, activation):
+    """每条管线注册一次，返回的计数字典随每次前向更新。"""
     calls = {}
-    with ExitStack() as hooks:
-        for component, config in (activation or {}).items():
-            model = getattr(pipe, component)
-            if config["module_type"] == "Linear" and config["format"] == "Q8_0":
-                register_linear_hooks(model, component, config, hooks, calls)
-            elif config["module_type"] == "Conv2d":
-                register_conv2d_forward(model, component, config, hooks, calls)
-            else:
-                raise ValueError(f"{component} 不支持该激活量化配置")
-        yield calls
+    linear_hooks = []
+    conv_forwards = []
+    for component, config in activation.items():
+        model = getattr(pipe, component)
+        if config["module_type"] == "Linear" and config["format"] == "Q8_0":
+            linear_hooks.extend(linear_activation_hooks(model, component, config, calls))
+        elif config["module_type"] == "Conv2d":
+            conv_forwards.extend(conv2d_activation_forwards(model, component, config, calls))
+        else:
+            raise ValueError(f"{component} 不支持该激活量化配置")
+
+    # 所有组件的目标层和分块校验通过后，再修改模型。
+    for layer, hook in linear_hooks:
+        layer.register_forward_pre_hook(hook, with_kwargs=True)
+    for layer, forward in conv_forwards:
+        layer._conv_forward = forward
+    return calls

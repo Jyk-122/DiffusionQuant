@@ -191,8 +191,8 @@ def _conv_forward(layer, input, weight, bias, *, spec, calls, name):
     return result
 
 
-def register_conv2d_forward(model, component, config, hooks, calls):
-    """只在当前实例接管 _conv_forward，退出时恢复原实例属性或类方法。"""
+def conv2d_activation_forwards(model, component, config, calls):
+    """为选中的卷积实例准备量化版 _conv_forward。"""
     modules = dict(model.named_modules())
     for path, spec in config["layers"].items():
         layer = modules.get(path)
@@ -201,8 +201,5 @@ def register_conv2d_forward(model, component, config, hooks, calls):
             raise ValueError(f"{name} 不存在或不是 Conv2d")
         _check_activation(name, layer, spec)
         calls[name] = 0
-        if "_conv_forward" in vars(layer):
-            hooks.callback(setattr, layer, "_conv_forward", layer._conv_forward)
-        else:
-            hooks.callback(delattr, layer, "_conv_forward")
-        layer._conv_forward = partial(_conv_forward, layer, spec=spec, calls=calls, name=name)
+        hook = partial(_conv_forward, layer, spec=spec, calls=calls, name=name)
+        yield layer, hook
