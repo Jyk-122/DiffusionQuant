@@ -76,46 +76,104 @@ scripts/run_baseline.sh
 
 ## 运行量化实验
 
-[量化脚本](scripts/run_quant.sh) 复用 [浮点脚本](scripts/run_baseline.sh) 的模型路径、数据、采样设置和设备，单独指定量化参数与输出前缀。默认一次运行两个组件，只有选中范围内的 Linear 会量化。视觉分支、Embedding、Norm、`lm_head`、VAE 和全部卷积保持原有浮点计算。
-
-| 组件 | 权重格式 | 权重 group size | 激活格式 | 激活分块 (M, K) |
-| --- | --- | --- | --- | --- |
-| `text_encoder` 的 `model.language_model.layers.*` | Q8_0 | 128 | Q8_0 | (1, 128) |
-| `dit` 的 `transformer_blocks.*` | Q4_0 | 128 | Q8_0 | (64, 128) |
-
-`--components` 只启用列出的组件，未选组件的参数会被忽略。两个组件分别使用 `--text-encoder-` 与 `--dit-` 前缀。权重格式可选 `q4_0`、`q8_0` 或 `fp16`，激活格式可选 `q8_0` 或 `fp16`。`fp16` 表示关闭相应模拟并沿用 `--dtype`。直接调用 `generate.py` 时，省略 `--components` 会按指定的格式或文件启用量化，省略全部量化参数即为浮点基线。
+[量化脚本](scripts/run_quant.sh) 复用 [浮点脚本](scripts/run_baseline.sh) 的模型、数据、采样设置和设备。服务器和 Mac 单图默认读取同一份 [量化 YAML](configs/qwen_image_2_1_turbo.example.yaml)。组件开关、权重格式、分组、激活格式和分块都在文件内设置。
 
 ```bash
-# 两个组件均按脚本配置，覆盖所有配置了配额的基准
+# 直接运行默认 YAML
 scripts/run_quant.sh
 
-# 只量化 DiT 权重，单测 DPG
-scripts/run_quant.sh --components dit --dit-activation-format fp16 --bench dpg_bench
-
-# 只量化文本编码器激活，单测编辑
-scripts/run_quant.sh --components text_encoder --text-encoder-weight-format fp16 --bench gedit
-
-# 两个组件一起测，把文本编码器改成 W4A8，DiT 沿用脚本配置
-scripts/run_quant.sh --text-encoder-weight-format q4_0 --text-encoder-group-size 32 \
-    --text-encoder-activation-block-shape 1 32 --run-dir outputs/runs/text_g32_dit_g128
+# 复制配置后可单独调整各组件，运行时指定新文件
+cp configs/qwen_image_2_1_turbo.example.yaml configs/my_experiment.yaml
+scripts/run_quant.sh --quant-config configs/my_experiment.yaml --bench dpg_bench
 ```
 
-权重在加载后按层分批做一次 QDQ，所有样本和去噪步复用。激活在每次 Linear 前向时依据当次输入做 QDQ。两者都通过浮点算子推理。分块宽度 K 必须整除各目标层的输入宽度，激活尾行按每个样本独立补零。
+`text_encoder`、`dit`、`vae` 各自的 `enabled` 决定是否量化该组件。设为 `false` 可保留该组件的实验参数并跳过量化。省略整个组件时保持浮点，已列出的组件省略 `enabled` 时默认启用。示例中三个组件都已启用。`--mode baseline` 强制关闭全部量化，直接运行 `generate.py` 时不提供量化配置也默认使用浮点。
 
-### 读取已有量化权重
+Linear 的 `weight.format` 可选 `Q4_0`、`Q8_0` 或 `fp16`，`activation.format` 可选 `Q8_0` 或 `fp16`。其中 `fp16` 表示关闭该项模拟并沿用 `--dtype`。例如只量化 DiT 权重，可以使用以下独立的 YAML。
 
-可以用 `--text-encoder-weight-path` 或 `--dit-weight-path` 加载独立组件。传入 safetensors 文件路径，逐层格式与分块由同目录的 [quantization_manifest.json](DESIGN.md#三个组件独立量化保存和加载) 决定。当前只支持未打包的 Q4_0、Q8_0 逻辑码和 FP16 scale。对同一个组件，使用文件时需将脚本里的在线权重格式设为 `fp16`，激活仍可单独设置。
+```yaml
+dit:
+  weight: {format: Q4_0, group_size: 128}
+  activation: {format: fp16}
+```
+
+Linear 默认匹配文本编码器的 `model.language_model.layers.*` 和 DiT 的 `transformer_blocks.*`。若 `module_pattern` 没有匹配到 Linear，跳过该组件的权重和激活量化。每个匹配层的完整权重矩阵做一次 QDQ。启用 Q8_0 激活时设置 `activation.block_shape: [64, 128]` 等分块，每次前向对当次输入做 QDQ。权重和激活各自的块宽均须整除输入宽度，激活尾行按每个样本独立补零。
+
+### VAE 卷积量化
+
+单测 VAE 时，将 [示例 YAML](configs/qwen_image_2_1_turbo.example.yaml) 中的 `text_encoder.enabled` 和 `dit.enabled` 设为 `false`，保持 `vae.enabled` 为 `true`。文生图只走 VAE 解码路径，带条件图的编辑也会经过编码路径。
 
 ```bash
-scripts/run_quant.sh --components dit --dit-weight-format fp16 \
-    --dit-weight-path outputs/weights/transformer/q4_g32/transformer.safetensors
+scripts/run_quant.sh --run-dir outputs/runs/vae_w4a8
+```
+
+`vae.layers` 把相对 VAE 的模块名映射到 `vae.profiles` 下的配置名。行末注释为原始权重形状 `[Cout, Cin, Kh, Kw]`。要单独调整一层，新增 profile 并修改该层的引用。未列出的层保持浮点。
+
+```yaml
+vae:
+  enabled: true
+  module_type: Conv2d
+  profiles:
+    decoder_3x3:
+      weight: {format: Q4_0, strategy: per_group_flatten_channel, group_size: 144}
+      activation: {format: Q8_0, block_shape: [64, 144]}
+  layers:
+    decoder.conv_out: decoder_3x3  # [4, 144, 3, 3]
+```
+
+权重与激活可独立关闭。在相同 profile 内切换 `format` 即可保留其余分组参数。权重也可选 `Q8_0`。省略整个 `weight` 或 `activation` 时该项默认浮点。
+
+| 实验 | weight.format | activation.format | 实际计算 |
+| --- | --- | --- | --- |
+| W16A16 | fp16 | fp16 | 原始卷积 |
+| W4A16 | Q4_0 | fp16 | 加载时重建权重，沿用原始卷积 |
+| W16A8 | fp16 | Q8_0 | 保留原权重，窗口展开后对激活做 QDQ，再做矩阵乘 |
+| W4A8 | Q4_0 | Q8_0 | 使用一次性重建的权重，每次前向量化展开后的激活 |
+
+开启卷积激活量化后，先完整展开 im2col，再沿 `M = Hout × Wout` 分批量化和计算。分批可以降低 QDQ 临时张量的显存开销。单张 1024×1024 图像在示例 VAE 解码器中，最大的 FP16 im2col 矩阵本身约占 5.06 GiB。
+
+激活 `block_shape: [m, k]` 沿输出位置和归约轴分块。两维均为 16 的正整数倍，M 尾块独立补零，k 必须整除每个卷积组的 K。下表记 Cin 为组内输入通道数，K = Cin × Kh × Kw。
+
+| 权重 strategy | 默认 K 顺序 | 权重共享范围 | 同时开启激活时的 k |
+| --- | --- | --- | --- |
+| `per_channel` | `(kh, kw, ic)` | 每个输出通道一个 scale，省略 G | 整除 K |
+| `per_group_channel` | `(kh, kw, ic)` | 每 G 个输入通道共享所有核位置，G 整除 Cin | 整除 G，同一权重 scale 跨核位置复用 |
+| `per_group_flatten_kernel` | `(ic, kh, kw)` | G 个元素，含完整空间核，G 整除 K | k = G，且为 Kh×Kw 的倍数 |
+| `per_group_flatten_channel` | `(kh, kw, ic)` | 同一核位置连续 G 个元素，G 整除 Cin | k = G |
+
+两种展平策略的 G 都须是 16 的倍数。默认从 `weight.strategy` 推导 K 顺序。W16A8 可以保留 strategy，也可以省略 weight 并在 profile 下直接填写 `layout: [ic, kh, kw]` 或 `layout: [kh, kw, ic]`。两者都省略时按 `(kh, kw, ic)` 排列。显式 layout 与 strategy 冲突时会报错。
+
+示例的 `encoder.conv_in` 保持浮点。其余 87 层设置为 W4A8，激活 m=64，k 与各自展平的 G 相同。要比较两种排列，只改 `vae.profiles.decoder_3x3.weight.strategy`，这 39 层的 G 和 k 均可固定为 144。6 个 `time_conv` 沿用 `pointwise` 配置，单帧图像前向不会调用它们。
+
+服务器在 `inference_config.json` 的 `quantization` 中记录 `weights.vae.layers`、`activation.vae.layers`、实际写回的 `weight_keys.vae` 及各层调用次数 `activation_calls`。仅开启激活时无需重建权重。
+
+### 四种 Conv2d 分组对照
+
+四份配置都启用文本编码器和 DiT 的 W4A8，Linear 的 G=128、激活块为 `[64, 128]`。VAE 仅保留 `encoder.conv_in` 为 FP16，其余 87 层使用 W4A8。下表列出激活块 `[64, k]` 的 k。`per_channel` 省略 G，另三种策略均取 G=k。
+
+| 配置 | 1×1（18 层） | 编码器 3×3（29 层） | `decoder.conv_in` | 其余解码器 3×3（39 层） |
+| --- | ---: | ---: | ---: | ---: |
+| [per_channel](configs/conv2d_per_channel.yaml) | 32 | 96 | 64 | 144 |
+| [per_group_channel](configs/conv2d_per_group_channel.yaml) | 32 | 96 | 64 | 144 |
+| [per_group_flatten_channel](configs/conv2d_per_group_flatten_channel.yaml) | 32 | 96 | 64 | 144 |
+| [per_group_flatten_kernel](configs/conv2d_per_group_flatten_kernel.yaml) | 32 | 144 | 144 | 144 |
+
+前三组的激活排列和分块完全一致。`per_group_channel` 的 G 以输入通道计，3×3 卷积中每个权重 scale 覆盖 9G 个元素。按核展平时，3×3 的 k 必须同时是 9 和 16 的倍数，因此取 144。这会同时改变激活排列和其中 30 层的块宽。文生图只经过解码器，其中仅 `decoder.conv_in` 的块宽发生变化。
+
+在项目根目录依次运行四组实验，输出目录按策略命名并自动追加时间戳。
+
+```bash
+for config in configs/conv2d_per_*.yaml; do
+    name=$(basename "$config" .yaml)
+    scripts/run_quant.sh --quant-config "$config" --run-dir "outputs/runs/$name" || break
+done
 ```
 
 ## 输出与配对
 
 - `outputs/shared/<bench>/noise/` 保存每个样本、种子和尺寸的初始 latent（CPU FP32 safetensors）。首次生成时写入，以后的运行直接读取该张量并传给管线。GEdit 选中的原图保存在 `outputs/shared/gedit/inputs/`。
 - 推理时，`--run-dir outputs/runs/baseline` 会新建并打印形如 `outputs/runs/baseline_20261211-09-30-05/` 的目录。量化实验可按方法名传入 `--run-dir outputs/runs/w4a8`。相同方法在同一秒创建多个目录时，后续目录依次加 `-2`、`-3`。
-- 每个运行目录里的 `model_config.json` 保存本地权重路径、`model_index.json` 和各组件 JSON 配置的内容。`inference_config.json` 保存本次使用的设备、精度、分辨率、步数、sigma 序列、CFG、种子和实际选中的子集配额。`quantization` 字段按组件保存生效配置、重建权重键或文件指纹、激活 hook 每层调用次数。DiT 在记录中使用管线组件名 `transformer`。
+- 每个运行目录里的 `model_config.json` 保存本地权重路径、`model_index.json` 和各组件 JSON 配置的内容。`inference_config.json` 保存本次使用的设备、精度、分辨率、步数、sigma 序列、CFG、种子和实际选中的子集配额。`quantization` 字段按组件保存生效配置、重建权重键、每层激活 QDQ 调用次数。DiT 在记录中使用管线组件名 `transformer`。
 - 出图写入本次目录的 `images/`。全部生成成功后写出 `samples.jsonl`，记录图片、提示词、种子、宽高、公共噪声路径和 SHA-256，编辑样本另含原图路径和 SHA-256。不同方法共用同一个 `--shared-dir`。将结果移到另一台机器时保留 `runs/` 与 `shared/` 的相对位置。
 
 评分时将推理打印的目录传给 `--run-dir`，配对时再传 `--reference-dir`。两次运行的采样设置应一致，量化参数不参与 `sampling_id` 计算。[离线评测说明](README_EVAL.md)

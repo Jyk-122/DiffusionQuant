@@ -47,11 +47,11 @@ def parse_args(argv=None):
     parser.add_argument("--dtype", choices=["float16", "bfloat16"], default="float16")
     parser.add_argument("--device", default="cuda", help="推理设备，默认 cuda，可指定 cuda:0 等卡号")
     parser.add_argument("--resolution", type=int, default=1024, help="32 的正整数倍，编辑随原图宽高比")
-    add_quantization_args(parser, weight_files=True)
+    add_quantization_args(parser)
     args = parser.parse_args(argv)
     try:
         args.quantization = quantization_config(args)
-    except (ValueError, FileNotFoundError) as error:
+    except ValueError as error:
         parser.error(str(error))
     args.mode = "quant" if any(args.quantization.values()) else "baseline"
     if args.run_dir is None:

@@ -4,22 +4,24 @@ DiffusionQuant 面向 Qwen-Image-2.1-Turbo 的 NPU 端侧部署。实验在端�
 
 ## 实现顺序
 
-**第一阶段验证 Q4_0、Q8_0 格式，同时模拟权重量化和激活量化。** 两条路径独立开关，都通过量化再反量化（QDQ）得到 FP16 张量，交给原浮点算子计算。选中的权重只重建一次。启用 A8 时，选中的 Linear 每次前向都对当次输入执行 Q8_0 QDQ。
+**第一阶段验证 Q4_0、Q8_0 格式，同时模拟权重量化和激活量化。** 两条路径独立开关，都通过量化再反量化（QDQ）得到 FP16 张量，交给原浮点算子计算。选中的权重只重建一次。启用 A8 时，Linear 量化当次输入，Conv2d 量化 im2col 后的窗口矩阵。
 
 | 阶段 | 改动 | 要回答的问题 |
 | --- | --- | --- |
 | 1. 格式与 QDQ | 两个格式各提供 `quantize` 和 `dequantize`。用 LLMQuant 对拍后，在 Mac 做单图对照，在 GPU 服务器评测文本编码器和 DiT 的不同组合 | 整数码、scale、重建值和分组是否正确？权重和激活分别带来多少误差？ |
 | 后续算法与交付 | 优化整数码和量化参数，按组件导出、加载，在 GPU 服务器上评测组合 | 哪些组件、张量和精度组合值得部署？ |
 
-第一阶段支持在线权重 QDQ、读取已有的未打包逻辑码和动态激活 QDQ。优化算法、量化权重导出、`pack` 和 `unpack` 留到后续实现。正式推理入口为 `generate.py`，离线评测使用 `evaluate.py`。需要生成可复用权重包时再增加 `quantize.py`。
+第一阶段的 Linear 和 VAE Conv2d 都支持独立的在线权重 QDQ 和动态激活 QDQ。优化算法、量化权重导出、`pack` 和 `unpack` 留到后续实现。正式推理入口为 `generate.py`，离线评测使用 `evaluate.py`。需要生成可复用权重包时再增加 `quantize.py`。
 
 ### 第一阶段的本地对照
 
 `tests/run_mac.sh` 每次只推理一张图。`--mode baseline` 使用原始浮点权重，关闭权重和激活 QDQ。`--mode quant` 只运行脚本指定的量化配置，可以在没有基线图时独立执行。测试脚本和临时重建权重只在本地维护，LLMQuant 仅用于核对格式数值。
 
-`--components text_encoder` 和 `--components dit` 分别单测文本编码器和 DiT，`--components text_encoder dit` 同时量化两者。未选中的组件保持浮点。两组参数分别使用 `--text-encoder-` 和 `--dit-` 前缀，各自设置权重格式、权重 group size、激活格式和激活分块。将任一格式设为 `fp16` 即可关闭该项 QDQ。
+Mac 和服务器共用[量化 YAML](configs/qwen_image_2_1_turbo.example.yaml)。文件内的 `text_encoder`、`dit`、`vae` 各自使用 `enabled` 控制是否量化该组件。Linear 的权重格式、group size、激活格式和分块均从对应组件读取。将任一格式设为 `fp16` 即可关闭该项 QDQ。
 
-纯文生图只量化 Qwen3-VL 的 `model.language_model.layers.*` 内的 Linear，保留 Embedding、Norm、视觉分支和 `lm_head` 的原有精度。文本只编码一次，按层取用权重时执行 QDQ。DiT 只量化 `transformer_blocks.*` 内的 Linear，重建的权重通过临时文件在各去噪步间复用。
+文本编码器只量化 Qwen3-VL 的 `model.language_model.layers.*` 内的 Linear，保留 Embedding、Norm、视觉分支和 `lm_head` 的原有精度。文本只编码一次，按层取用权重时执行 QDQ。DiT 只量化 `transformer_blocks.*` 内的 Linear，重建的权重通过临时文件在各去噪步间复用。
+
+单测 VAE 卷积量化时，只在 YAML 中启用 `vae`，运行 `tests/run_mac.sh`。VAE 常驻 MPS，与服务器共用卷积的权重重建和激活前向。只量化 VAE 时，要求文本特征与 FP16 基线完全相同。
 
 两种模式共用 `--run-dir` 下的 `noise/`。首次用独立的 CPU 生成器按 seed 创建 FP32 初始噪声，后续按 seed、分辨率、通道数和 VAE 缩放倍数读取同一份张量。每次独立编码提示词，保存输入张量和生效配置。复用历史浮点图时核对提示词、采样设置、实际噪声和文本掩码。只量化 DiT 时还要求文本特征完全相同。启用文本量化时允许同形状的特征值变化，并在 `settings.json` 中记录相对浮点基线的文本特征 L2 误差。找到匹配基线即可生成 `comparison.png`，无需再次推理基线。
 
@@ -37,16 +39,17 @@ DiffusionQuant 面向 Qwen-Image-2.1-Turbo 的 NPU 端侧部署。实验在端�
 
 ## 工程目录与职责
 
-Mac 单图与服务器共用量化参数、目标层筛选、权重分批重建和激活 hook。Mac 使用逐层卸载，服务器将重建权重直接写回已加载的组件。
+Mac 单图与服务器共用量化参数、目标层筛选、权重重建和激活 hook。Mac 使用逐层卸载，服务器将重建权重直接写回已加载的组件。
 
 | 位置 | 职责 |
 | --- | --- |
 | `src/formats/q4_0.py`、`src/formats/q8_0.py` | 对逻辑矩阵做参考量化和反量化，共用同一套权重与激活数值规则。Q4 的字节打包与解包在需要导出时补充 |
 | `src/algorithms/` | 实现权重量化算法并导出组件。基础算法直接调用格式层，高级算法按自己的目标优化码和 scale，共用一个导出实现 |
-| `src/inference/diffusers_runner.py` | 装配并执行 Diffusers 管线，分别在模型加载和生图时调用下面两个模块 |
-| `src/inference/quant_config.py` | 解析两组量化参数，将命令行的 `dit` 映射到 `transformer`，筛选 Linear 并核对分块宽度 |
-| `src/inference/quant_weight.py` | 对原始权重分批做 QDQ，或按组件路径读取清单与逻辑码、反量化并写回对应组件 |
-| `src/inference/quant_activation.py` | 按组件和算子选择激活量化位置，处理输入形状与动态 QDQ，统一注册和移除 hook |
+| `src/inference/diffusers_runner.py` | 装配并执行 Diffusers 管线，在模型加载和生图时调用统一量化入口 |
+| `src/inference/quant_config.py` | 读取 YAML，将 `dit` 映射到 `transformer`，解析 Linear 分块与 VAE 的逐层 profile |
+| `src/inference/quant.py` | 统一分发一次性权重重建和动态激活量化，负责退出时清理 |
+| `src/inference/quant_linear.py` | 筛选 Linear、逐层重建完整权重并通过输入 hook 动态量化激活 |
+| `src/inference/quant_conv2d.py` | 解析卷积布局、重建权重、展开窗口、量化激活并完成矩阵乘 |
 | `src/evaluation/` | 在服务器上对已生成的图像做离线评测 |
 
 `src/utils.py` 集中管理生成与评分共用的摘要计算、JSON 读写和原子文件写入。
@@ -76,7 +79,7 @@ Mac 单图与服务器共用量化参数、目标层筛选、权重分批重建�
 | 本地权重 QDQ | 每份原始权重处理一次 | 紧接着重建 FP16 权重，去噪各步复用 |
 | 基础权重算法与导出 | 离线生成整数码和 scale | 加载该组件时重建一次 |
 | 优化后的权重 | 算法可以自行搜索整数码和 scale | 加载时直接解释搜索结果，避免重新量化 |
-| 激活 QDQ | 每次调用选中算子时，依据当次输入计算 | 在同一次前向中立即重建，传给原算子 |
+| 激活 QDQ | 每次调用选中算子时，依据当次输入计算 | 在同一次前向中立即重建，交给浮点计算 |
 
 以 W4A8 为例，权重分块可取 `(1, 32)`，激活分块可独立取 `(64, 128)`。固定权重用 Q4_0 重建为 `W_hat`。对于第 t 步实际传给 Linear 的输入 `X_t`，`q8_0.quantize` 计算当次的整数码和各块 scale，`q8_0.dequantize` 立即重建 `X_hat_t`，随后计算 `X_hat_t @ W_hat.T + b`。同一层下次调用时重新计算激活 scale，权重继续复用。
 
@@ -84,7 +87,7 @@ Mac 单图与服务器共用量化参数、目标层筛选、权重分批重建�
 
 以输入 `X[T, K]` 和权重 `W[O, K]` 的 Linear 为例，浮点计算为 `X @ W.T + b`。量化权重时 `M=O` 表示输出通道数，量化输入时 `M=T` 表示 token 数。两者可以使用不同的块形状。`(1, K)` 是逐行，`(M, 1)` 是逐列，`(M, K)` 是整张矩阵共享一个 scale。
 
-当 `K` 可被 `k` 整除时，`scales` 的形状为 `[..., ceil(M/m), K/k]`。`x[..., i, j]` 使用对应的 `scales[..., i // m, j // k]`。分批处理大权重时按完整行块切分，只有整个矩阵的最后一批可以包含 M 尾块。
+当 `K` 可被 `k` 整除时，`scales` 的形状为 `[..., ceil(M/m), K/k]`。`x[..., i, j]` 使用对应的 `scales[..., i // m, j // k]`。
 
 M 方向的最后一块不足 `m` 行时，在每个矩阵末尾独立补零，一次计算所有块的峰值。补零不会改变 Q8_0 的绝对值最大值，也不会改变 Q4_0 按行优先顺序选中的首个带符号峰值。编码和反量化都直接处理原始的 `[..., M, K]` 张量。
 
@@ -95,7 +98,7 @@ M 方向的最后一块不足 `m` 行时，在每个矩阵末尾独立补零，�
 | 同一激活 `[150, 256]` | `(64, 128)` | `[3, 2]` | 依次覆盖 64、64、22 个 token，最后 22 行也有两个独立的 scale |
 | 批量激活 `[2, 150, 256]` | `(64, 128)` | `[2, 3, 2]` | 两个样本各有 6 个 scale，尾块不跨样本 |
 
-**K 方向尾块待讨论。** `K % k ≠ 0` 时如何做数值分组、Q4 半字节打包和端侧对齐是三个问题。本轮只明确上表所覆盖的情形，保留 VAE 的非整除实例供后续讨论。
+**K 方向只支持完整分组。** 输入宽度无法整除时，调整分组或让该层保留浮点。当前模拟不在 K 方向补零。
 
 对于 `[B, T, K]` 激活，Linear 输入 hook 对整批张量调用一次 `quantize` 和一次 `dequantize`。二维输入默认按 `[M, K]` 处理。若第一维表示独立样本，调用方应先将 `[B, K]` 转为 `[B, 1, K]`。单次调用里已经拼接的文本和图像 token 可按实际顺序跨模态分组，分开调用的投影各自统计。跨模态共享 scale 是待验证的实验假设。
 
@@ -122,81 +125,16 @@ Q8_0 存在一个已复现的 FP16 边界。对 `[65504, 0, …, 0]`，存储的
 
 离线配置选择目标组件、算法、默认格式和分块，并允许逐张量覆盖。算法将**最终选中的整数码和 scale** 直接交给共用的导出逻辑。先重建再交给参考量化器可能改变优化后的结果。更换权重算法或分块时从原始权重开始。对需要额外变换的算法，组件包还须包含复现其结果所需的变换信息。
 
-### 三个组件独立量化、保存和加载
-
-每次可只量化一个组件。当前可加载只含选中张量逻辑码和 scale 的文件，其余参数沿用原始 Diffusers 模型。如果文件还包含浮点保留项，需要给全该组件剩余的状态字典条目。正式导出时每种候选保存一份完整的组件权重。一次推理为每个要替换的组件指定一个文件路径。
-
-例如三个组件各有 FP、Q4、Q8 三个候选时，浮点版本来自原始模型。只需额外导出 `3 × 2 = 6` 份组件包，即可按需装配 `3³ = 27` 种组合（含全浮点）。这节省了存储和重复量化，组合质量仍需实测。若一个算法联合调整了多个组件或依赖特定上游的校准分布，应记录这些依赖，并验证交叉组合的适用性。
-
-建议每个候选单独使用一个目录，保留现有的 safetensors 与 JSON 清单分工。下面只列出两个候选。
-
-```text
-outputs/weights/
-├── transformer/q4_g32/
-│   ├── transformer.safetensors
-│   └── quantization_manifest.json
-└── text_encoder/q8_g128/
-    ├── text_encoder.safetensors
-    └── quantization_manifest.json
-```
-
-加载器从传入文件的同目录读取 `quantization_manifest.json`。当前清单用 `component` 指明管线组件名，用 `tensors` 列出量化项。每条记录的 `tensor` 是组件内的权重名，`weight_key` 与 `scale_key` 是 safetensors 文件内的键。下面以 DiT 的一层为例。[Safetensors PyTorch 接口](https://huggingface.co/docs/safetensors/api/torch)
-
-```json
-{
-  "component": "transformer",
-  "tensors": [
-    {
-      "tensor": "transformer_blocks.0.attn.to_q.weight",
-      "weight_key": "transformer_blocks.0.attn.to_q.codes",
-      "scale_key": "transformer_blocks.0.attn.to_q.scales",
-      "format": "Q4_0",
-      "block_shape": [1, 128]
-    }
-  ]
-}
-```
-
-逻辑码形状和层权重一致，Q4_0 使用 `uint8`，Q8_0 使用 `int8`。上述投影的形状为 `[4096, 4096]`，按 `(1, 128)` 分块得到 `[4096, 32]` 的 FP16 scale。当前不支持打包数据，`packing` 省略或取 `"none"`。后续交付用清单再补充版本、基础模型指纹、算法与校准依赖、打包布局等信息。
-
 ## 推理参数与前向准备
 
-`scripts/run_quant.sh` 复用 `scripts/run_baseline.sh` 的采样参数。两个组件分别配置权重格式、group size、激活格式和激活分块。每个组件可沿用浮点权重、执行在线权重 QDQ 或读取量化文件，激活独立配置。读取文件时权重位宽和分块由组件清单决定。具体命令见[推理说明](README_INFER.md#运行量化实验)。
+`scripts/run_quant.sh` 复用 `scripts/run_baseline.sh` 的采样参数。两个运行入口从同一份 YAML 生成生效的 `weights` 和 `activation`。VAE 的逐层配置分别保存在 `weights.vae.layers` 和 `activation.vae.layers`。两个映射均为空时使用浮点基线。具体命令见[推理说明](README_INFER.md#运行量化实验)。
 
-下面是 `args.quantization` 中的一组生效配置，同时展示文本权重 QDQ、读取 DiT 权重文件和 DiT 激活量化。
-
-```yaml
-weights:
-  text_encoder:
-    module_pattern: "model.language_model.layers.*"
-    module_type: Linear
-    format: Q8_0
-    block_shape: [1, 128]
-weight_paths:
-  transformer: outputs/weights/transformer/q4_g32/transformer.safetensors
-activation:
-  transformer:
-    module_pattern: "transformer_blocks.*"
-    module_type: Linear
-    format: Q8_0
-    block_shape: [64, 128]
-```
-
-目前只开放 `text_encoder` 和 `transformer`。三个映射同时为空即为浮点基线。保留同一组采样设置和共享噪声，每次只运行当前配置。
-
-### runner 的调用点
-
-| 调用位置 | runner 中的一行调用 | 入口所在模块 |
+| 时机 | `quant.py` 的调用入口 | 行为 |
 | --- | --- | --- |
-| `load_pipeline(args)` 装配组件时 | `load_quantized_weights(pipe, quant["weight_paths"])` | `quant_weight.py` |
-| `load_pipeline(args)` 移到目标设备后 | `apply_weight_qdq(pipe, quant["weights"])` | `quant_weight.py` |
-| `generate` 的样本循环外 | `with use_activation_qdq(pipe, activation) as calls:` | `quant_activation.py` |
+| 模型载入并移到目标设备后 | `apply_weight_qdq(pipe, weights)` | 按算子分发，保留参数对象、设备和运行精度。后续样本和去噪步复用重建值 |
+| 样本循环外 | `with use_activation_qdq(pipe, activation) as calls` | Linear 注册输入 hook，Conv2d 临时替换实例的二维卷积计算。正常退出或报错时都恢复 |
 
-**权重加载。** `load_quantized_weights` 核对组件、目标 Linear、形状、整数码和 scale 后，调用对应格式的 `dequantize` 写回浮点参数。`apply_weight_qdq` 按完整行块分批量化和反量化，避免整层同时保留大量 FP32 临时张量。两条路径都保留原参数对象、运行精度和设备，后续样本和去噪步复用重建结果。
-
-**激活模拟。** `use_activation_qdq` 在进入上下文时按配置给选中的 Linear 注册 `forward_pre_hook`。每次前向用当次输入做 QDQ，恢复原形状后传给原算子。未配置激活量化时直接执行原流程。正常结束或异常退出时都移除 hook，避免影响下一组对照。本地 `tests/test_mac.py` 在文本编码和 DiT 去噪阶段分别调用该入口，仅为当前组件安装 hook。直接调用 `F.linear` 或融合算子的路径需单独核对。
-
-`inference_config.json` 记录实际组件文件、对应指纹、激活分块、目标与实际命中的算子。`sampling_id` 仍标识两条路径共用的采样条件，量化策略另记，避免配对评测因策略不同而拒绝同一组样本。
+`inference_config.json` 记录实际分组、重建权重名、激活分块、K 排列与每个激活量化目标的调用次数。`sampling_id` 只标识配对评测共用的采样条件。
 
 `W4A8` 中的 A8 只覆盖选定算子的输入。选中 Q/K/V 投影时处理进入各投影的激活，默认保持 attention 内部 `Q @ K.T` 和 `P @ V` 的浮点计算。需要定位误差开始放大的时间步时，可记录选定步的预测或 latent，比较相对误差和余弦相似度。对照实验使用重建后的浮点操作数评估数值误差，整数内核的时延、内存和吞吐由端侧实测。
 
@@ -216,39 +154,32 @@ activation:
 
 DiT 组装联合序列时，保留已融合原图信息的文本位置，将原图的每个视觉占位展开为 4 个位置，填入经投影的 VAE latent。因此单测语言层量化时，应固定原图的 VAE latent 和初始噪声，分别计算浮点与量化的图文条件。[DiT 实现](https://github.com/huggingface/diffusers/blob/v0.43.0/src/diffusers/models/transformers/transformer_qwenimage21.py)
 
-当前暂不量化卷积。Qwen3-VL 视觉分支的 `model.visual.patch_embed.proj` 是 `Conv3d`，本地权重形状为 `[1152, 3, 2, 16, 16]`。当前文本量化范围仅包含语言层的 Linear，视觉分支整体保持浮点。下文的 VAE 卷积方案留待确认 NPU 算子布局后再选定。[Qwen3-VL 实现](https://github.com/huggingface/transformers/blob/v5.23.0/src/transformers/models/qwen3_vl/modeling_qwen3_vl.py)
+Qwen3-VL 视觉分支的 `model.visual.patch_embed.proj` 是 `Conv3d`，本地权重形状为 `[1152, 3, 2, 16, 16]`。当前文本量化范围仅包含语言层的 Linear，视觉分支整体保持浮点。[Qwen3-VL 实现](https://github.com/huggingface/transformers/blob/v5.23.0/src/transformers/models/qwen3_vl/modeling_qwen3_vl.py)
 
 ## VAE 卷积如何复用量化格式
 
-### 权重可以按矩阵分块
+### 四种卷积权重分组
 
-一个输出通道对应一个滤波器。对于 `groups=1` 的卷积，每个输出位置都用同一组滤波器对局部输入做点积。按 PyTorch 权重顺序将 `[Cout, Cin, Kh, Kw]` 展开为 `[Cout, Cin × Kh × Kw]`，就能复用 Linear 权重的二维分块与 QDQ。重建后恢复卷积核原形状，保留原算子的 bias、步幅和填充逻辑。只做权重 QDQ 时完全可以继续调用原卷积，无需展开整幅输入图。[PyTorch Conv2d](https://docs.pytorch.org/docs/2.15/generated/torch.nn.Conv2d.html)
+`apply_conv2d_weight_qdq` 先检查 YAML 列出的模块和分组，再逐层对完整权重做一次 QDQ。对权重 `[Cout, Cin, Kh, Kw]`，记 `S = Kh × Kw`。每个输出通道独立统计，以下逻辑视图直接复用 Q4_0、Q8_0 的二维分块接口。重建后恢复原形状，写回原权重，保留 bias、步幅、填充和前向逻辑。权重实验无需展开输入图。[PyTorch Conv2d](https://docs.pytorch.org/docs/2.15/generated/torch.nn.Conv2d.html)
 
-以本地 Qwen-Image-2.1-Turbo 的 VAE 权重为例，下面的 K 顺序依次是输入通道、核行、核列，核列变化最快。
-
-| VAE 参数 | 权重形状 | 展开后的 `[M, K]` | 单行每 32 个权重分组 |
+| 策略 | 传给格式层的逻辑视图 | `block_shape` | 每个输出通道的 scale 数 |
 | --- | --- | --- | --- |
-| `decoder.mid_block.attentions.0.to_qkv.weight` | `[3456, 1152, 1, 1]` | `[3456, 1152]` | 每行 36 组 |
-| `decoder.conv_in.weight` | `[1152, 64, 3, 3]` | `[1152, 576]` | 每行 18 组 |
-| `decoder.conv_out.weight` | `[4, 144, 3, 3]` | `[4, 1296]` | 每行 40 个完整组，余 16 个元素 |
-| `encoder.conv_in.weight` | `[96, 4, 3, 3]` | `[96, 36]` | 每行 1 个完整组，余 4 个元素 |
+| `per_channel` | `[Cout, S, Cin]` | `(S, Cin)` | 1 |
+| `per_group_channel` | `[Cout, S, Cin]` | `(S, G)` | Cin / G |
+| `per_group_flatten_kernel` | `[Cout, Cin × S]` | `(1, G)` | Cin × S / G |
+| `per_group_flatten_channel` | `[Cout, S, Cin]` | `(1, G)` | S × Cin / G |
 
-本地 VAE 文件有 88 个四维卷积权重，按上面的矩阵视图有 7 个张量的 K 不能被 32 整除。这是文件中的张量数，实际覆盖以本次前向为准。Diffusers 0.43.0 中的 `QwenImage21CausalConv3d` 继承 `nn.Conv2d`，单帧路径先去掉时间维并显式填充，再调用二维卷积。仅筛选 `nn.Linear` 会遗漏 VAE 内用 `1×1 Conv2d` 实现的 QKV 和输出投影。[Qwen-Image-2.1 VAE 实现](https://github.com/huggingface/diffusers/blob/v0.43.0/src/diffusers/models/autoencoders/autoencoder_kl_qwenimage21.py)
+只有 `per_group_flatten_kernel` 沿 `(ic, kh, kw)` 展平，其他三种沿 `(kh, kw, ic)` 统计。排列也决定 Q4_0 绝对值并列时首个有符号峰值的选取顺序。两种展平策略要求 G 是 16 的倍数。前者每组包含完整的空间核，后者每组只覆盖一个核位置。对 `groups > 1` 的卷积，上表的 Cin 表示单个卷积组的输入通道数，即 `weight.shape[1]`。各策略的整除要求见[推理说明](README_INFER.md#vae-卷积量化)。
 
-归约轴 K 的顺序会改变分到同一块里的元素。若 NPU 按核位置优先、通道连续的顺序计算，需按实际顺序重排并记录布局。对于 `groups > 1`，应按各卷积组理解连接，单组的 K 为 `(Cin / groups) × Kh × Kw`。卷积的 `groups` 与量化的 `group_size` 含义不同。
+以 `decoder.conv_out` 的 `[4, 144, 3, 3]` 为例，G=144 时两种展平每个输出通道都有 9 个 scale。按核展平时每组覆盖 16 个输入通道的全部 9 个核位置，按通道展平时每组覆盖 1 个核位置的全部 144 个输入通道。该层 Cout=4，模拟结果不代表已验证 KNPU 小输出通道路径。
 
-### 激活需要先确定量化位置
+[配置示例](configs/qwen_image_2_1_turbo.example.yaml) 列出本地模型的全部 88 个四维卷积权重，其中 `encoder.conv_in` 保持 FP16。Diffusers 0.43.0 中的 `QwenImage21CausalConv3d` 继承 `nn.Conv2d`，单帧路径先去掉时间维并显式填充，再调用二维卷积。单帧编码和解码分别经过 36 和 46 个卷积模块，6 个 `time_conv` 不执行。权重重建数量和实际前向覆盖数要分开记录。[Qwen-Image-2.1 VAE 实现](https://github.com/huggingface/diffusers/blob/v0.43.0/src/diffusers/models/autoencoders/autoencoder_kl_qwenimage21.py)
 
-`1×1`、步幅 1、无填充的普通卷积等价于每个空间位置共用一个 Linear。对 `3×3` 卷积则要区分以下两种实验。
+### 激活按 im2col 的结果分块
 
-| 位置 | 每张图的逻辑矩阵 | 数值含义 |
-| --- | --- | --- |
-| 卷积输入特征图 | 将通道移到最后，得到 `[H × W, Cin]` | 每个位置的值量化一次，重叠窗口复用同一个重建值，可在原卷积入口做 QDQ |
-| 卷积展开后的局部窗口 | 按实际填充、步幅及膨胀率抽取窗口，得到 `[Hout × Wout, Cin × Kh × Kw]` | 同一像素可出现在多个窗口，所处分块和 scale 可能不同，重建值也可能不同 |
+关闭激活量化时，原始卷积直接使用浮点输入。开启时只临时替换选中实例的 `_conv_forward`，保留 Qwen 子类外层的时间维处理、缓存检查与显式填充。内部按当前 padding、stride 和 dilation 构造窗口视图，K 排列由权重和激活共用。每个样本、每个卷积组独立生成 `[Hout × Wout, Cin × Kh × Kw]` 矩阵，输出行号为 `oh × Wout + ow`。重叠窗口中的同一像素可能被不同的 scale 重建。
 
-后者需要在展开后的矩阵乘入口模拟。普通的卷积输入 hook 无法表达同一像素在不同窗口里的多个重建值。可用小张量的 `Unfold` 加矩阵乘做数值对照，并检查显式 padding 只应用一次。[PyTorch Unfold](https://docs.pytorch.org/docs/2.15/generated/torch.nn.Unfold.html)
-
-**待讨论。** VAE 的激活量化位置、核内 K 排列和 K 尾块处理留待端侧规范与实验需求明确。建议先以 `1×1` 投影验证和 Linear 的一致性，再用 `3×3` 验证权重 QDQ 和两种激活视图的差异。
+先完整展开 im2col 矩阵，再沿 `M = Hout × Wout` 分批执行 Q8_0 重建和浮点矩阵乘。每批可以跨越图像行，非末批的行数为 `m` 的整数倍，只有末批可能包含不足 `m` 行的量化块。每批结果加上对应输出通道的 bias，写入输出矩阵的同一段 M 区间，最后还原图像维度。分组及开关见[卷积量化配置](README_INFER.md#vae-卷积量化)。
 
 ## 离线评测与实验规模
 
@@ -297,8 +228,9 @@ LLMQuant 的 vLLM 插件在选定投影等位置对输入做激活 QDQ。其 Q8N
 | 批量分块 | 对含多个前导维度的张量一次量化，和逐矩阵处理的整数码、FP16 scale、重建值逐位比较。覆盖非连续输入及 M 尾块 |
 | 零值与极值 | 全零块的 Q4 码为 8，Q8 码为 0，均重建为零。Q4 同块依次放 `+8、-8`，其余为零，预期 `d=-1`，前两码为 `0、15`，重建为 `+8、-7`。交换两项应改变 scale 符号 |
 | 舍入与精度 | Q8 同块放 `127、0.5、-0.5`，其余为零，预期前三码为 `127、1、-1`。另选 FP16 无法精确存储的 scale，核对编码用 FP32 倒数、重建用已存 scale，并覆盖前述溢出样例 |
-| 权重 QDQ | 核对分批与整层重建一致，每份权重只处理一次。相同 Q4 配置可与现有 LLMQuant 对照 |
+| 权重 QDQ | 每层 Linear 对完整矩阵做一次 QDQ，写回后保留原参数对象、数据类型和 bias。Conv2d 整层重建与逐元素分组结果一致。相同 Q4 配置可与现有 LLMQuant 对照 |
 | 激活 QDQ | 用幅值不同的两份输入连续调用同一个 Linear，逐次与手动 Q8_0 QDQ 后的 Linear 输出比较。核对每次重新计算 scale、只执行一次输入 QDQ、移除 hook 后恢复浮点路径。默认 `Q @ K.T` 和 `P @ V` 的输入 QDQ 次数均为零 |
+| 卷积激活 | 与完整展开后逐样本、逐组、逐块 QDQ 的结果对照。检查两种 K 排列、分批边界、显式填充、偏置和退出恢复 |
 | 本地生图 | 按上文的对照组合固定 prompt、seed、初始噪声和采样设置。仅在文本编码器保持浮点时固定文本特征。按组件记录权重与激活格式、各自的分块和命中的层。图片用于观察误差，格式正确性以张量对拍为准 |
 
 若发现与参考实现存在影响数值的差异，保留最小输入、预期值、实际值与影响范围，定位到分块、编码、scale 存储或反量化中的具体步骤。
