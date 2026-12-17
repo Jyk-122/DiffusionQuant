@@ -99,3 +99,25 @@ GEdit 在“评测汇总”中合为一行，在“主要分项”中按 `gedit/
 ```bash
 python src/evaluation/summary.py "$BASELINE_RUN/metrics/<本次评分目录>/summary.json"
 ```
+
+## 对比多次运行的分项
+
+在 [run_compare.sh](scripts/run_compare.sh) 的 `args` 中每行填一个运行目录，顺序就是表格从左到右的列顺序。保存后执行 `scripts/run_compare.sh`。默认显示全部基准，只看 DPG 时可执行 `scripts/run_compare.sh --bench dpg_bench`。
+
+也可以在项目根目录直接调用 [compare.py](compare.py)。脚本只读已有评测文件，无需 GPU、裁判服务或 EvalScope 环境。
+
+```bash
+# 只看 DPG 各分类的准确率和正确题数/有效题数
+python compare.py "$BASELINE_RUN" "$CANDIDATE_RUN" --bench dpg_bench
+
+# 比较所有基准，也可用通配符选择多组量化结果
+python compare.py "$BASELINE_RUN" outputs/runs/w4a8_*
+```
+
+每个运行目录下，脚本按 `metrics/` 中的时间戳分别选取各基准最近的专项评测、LPIPS 和 CLIP 结果。分批评测可以合并展示，同一基准多次重评只统计一次。要指定某次评测，直接把运行目录换成 `<run-dir>/metrics/<本次评分目录>`。
+
+DPG 从同次评测的 `dpg_bench/dpg_bench/reviews/saved-images/*.jsonl` 读取逐题答案。每张图内用 `proposition_id` 匹配 `case_id`，按 `category_broad` 和 `category_detailed` 分别汇总。两级准确率都等于原始 `yes` 数除以有效的 `yes/no` 总数。整图被排除时，图内所有题都跳过。总分仍使用 EvalScope 的依赖修正结果。
+
+例如 `category_detailed/count` 一行中的 `75.00% (9/12)` 表示 12 道有效计数题中有 9 道答对。`N/A (0/0)` 表示该类出现过但没有有效题，`-` 表示该列没有此项。`Samples` 是有效图片数/请求图片数。
+
+其余指标从 `summary.json` 读取，包括 LongText 的语言和场景、GEdit 的语言和编辑任务、Qwen-Image-Bench 的语言和各级维度，以及已有的 LPIPS 和 CLIP 分数。各列按本次评测的有效样本独立统计。
