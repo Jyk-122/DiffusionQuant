@@ -104,6 +104,17 @@ python src/evaluation/summary.py "$BASELINE_RUN/metrics/<本次评分目录>/sum
 
 在 [run_compare.sh](scripts/run_compare.sh) 的 `args` 中每行填一个运行目录，顺序就是表格从左到右的列顺序。保存后执行 `scripts/run_compare.sh`。默认显示全部基准，只看 DPG 时可执行 `scripts/run_compare.sh --bench dpg_bench`。
 
+**第一个目录是基线**。导出 Excel 时，后面每一列都与基线逐行比较。LPIPS 升高、其他分数或准确率降低时，对应单元格用红色粗体显示。比较使用未四舍五入的数值。分数相同、任一方缺分或该行记录的是计数时，保持原样。
+
+导出前先安装 `openpyxl`，然后取消脚本中 `--output` 行的注释，或直接执行下面的命令。
+
+```bash
+python -m pip install openpyxl
+scripts/run_compare.sh --output outputs/compare.xlsx
+```
+
+Excel 沿用目录顺序和 `--bench` 筛选。DPG 分类分为 `accuracy`、`correct`、`total` 三行，准确率显示为百分比。`Samples` 拆为 `valid` 和 `requested` 两行。缺失的值留空，有效题数为 0 时保留两个计数 0，准确率留空。
+
 也可以在项目根目录直接调用 [compare.py](compare.py)。脚本只读已有评测文件，无需 GPU、裁判服务或 EvalScope 环境。
 
 ```bash
