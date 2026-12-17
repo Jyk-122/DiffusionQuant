@@ -30,4 +30,4 @@ args=(
   --workers 1                         # EvalScope 每批评分的样本数
 )
 
-exec "${PYTHON:-python3}" evaluate.py "${args[@]}" "$@"
+"${PYTHON:-python3}" evaluate.py "${args[@]}" "$@"

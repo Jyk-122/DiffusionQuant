@@ -23,4 +23,4 @@ args=(
   # --bench dpg_bench longtext_bench gedit qwen_image_bench
 )
 
-exec "${PYTHON:-python3}" generate.py "${args[@]}" "$@"
+"${PYTHON:-python3}" generate.py "${args[@]}" "$@"
