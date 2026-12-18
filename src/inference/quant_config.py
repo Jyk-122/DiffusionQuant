@@ -4,15 +4,20 @@ from pathlib import Path
 import yaml
 
 
-# YAML 使用 dit，Diffusers 管线使用 transformer。
+EMBED_TOKENS = "text_encoder.model.language_model.embed_tokens"
+
+# 每组从管线中的对应子模块开始匹配，层名相对于该子模块。
 LINEAR_COMPONENTS = {
-    "text_encoder": ("text_encoder", "model.language_model.layers.*"),
+    "language_model": ("text_encoder.model.language_model", "layers.*"),
+    "visual": ("text_encoder.model.visual", [
+        "blocks.*.attn.*", "blocks.*.mlp.linear_fc1", "merger.*", "deepstack_merger_list.*",
+    ]),
     "dit": ("transformer", "transformer_blocks.*"),
 }
 
 
 def add_quantization_args(parser):
-    parser.add_argument("--quant-config", type=Path, help="量化 YAML，包含 Linear 参数和 VAE 逐层配置")
+    parser.add_argument("--quant-config", type=Path, help="量化 YAML，包含 Embedding、Linear 和 VAE 卷积配置")
 
 
 def _read_yaml(path):
@@ -20,10 +25,27 @@ def _read_yaml(path):
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as error:
         raise ValueError(f"无法读取量化配置 {path}，{error}") from error
-    if (not isinstance(data, dict) or not data or data.keys() - {*LINEAR_COMPONENTS, "vae"}
-            or not all(isinstance(section, dict) for section in data.values())):
+    if not isinstance(data, dict) or not data or data.keys() - {"text_encoder", "dit", "vae"}:
         raise ValueError(f"{path} 顶层需要使用 text_encoder、dit 或 vae")
-    return data
+    encoder = data.pop("text_encoder", {})
+    if not _enabled("text_encoder", encoder):
+        return data
+    if encoder.keys() - {"enabled", "embed_tokens", "language_model", "visual"}:
+        raise ValueError("请将 text_encoder 的量化参数分别放到 embed_tokens、language_model 和 visual 下")
+    encoder.pop("enabled", None)
+    return {**encoder, **data}
+
+
+def _enabled(name, section):
+    if not isinstance(section, dict) or not isinstance(section.get("enabled", True), bool):
+        raise ValueError(f"{name} 需要参数字典，enabled 需要填写 true 或 false")
+    return section.get("enabled", True)
+
+
+def _block_shape(name, block):
+    if not isinstance(block, list) or len(block) != 2 or any(type(x) is not int or x <= 0 for x in block):
+        raise ValueError(f"{name} 需要两个正整数 [M, K]")
+    return tuple(block)
 
 
 def _weight_and_activation(name, section):
@@ -42,10 +64,7 @@ def _weight_and_activation(name, section):
         return fmt, None
     if act != "Q8_0":
         raise ValueError(f"{name}.activation.format 需要为 fp16 或 Q8_0")
-    block = activation.get("block_shape")
-    if not isinstance(block, list) or len(block) != 2 or any(type(x) is not int or x <= 0 for x in block):
-        raise ValueError(f"{name}.activation.block_shape 需要两个正整数 [M, K]")
-    return fmt, tuple(block)
+    return fmt, _block_shape(f"{name}.activation.block_shape", activation.get("block_shape"))
 
 
 def _configure_conv2d(config, vae):
@@ -91,17 +110,25 @@ def _configure_conv2d(config, vae):
         config["activation"]["vae"] = {"module_type": "Conv2d", "layers": activations}
 
 
-def _configure_linear(config, name, section):
-    component, pattern = LINEAR_COMPONENTS[name]
-    if section.get("module_type", "Linear") != "Linear":
-        raise ValueError(f"{name} 只支持 Linear")
-    target = {"module_type": "Linear", "module_pattern": section.get("module_pattern", pattern)}
+def _configure_matrix(config, name, section):
+    if name == "embed_tokens":
+        if section.keys() - {"enabled", "weight"}:
+            raise ValueError("embed_tokens 只支持 enabled 和 weight，不做激活量化")
+        component = EMBED_TOKENS
+        target = {"module_type": "Embedding"}
+    else:
+        component, pattern = LINEAR_COMPONENTS[name]
+        if section.get("module_type", "Linear") != "Linear":
+            raise ValueError(f"{name} 只支持 Linear")
+        target = {"module_type": "Linear", "module_pattern": section.get("module_pattern", pattern)}
+
     fmt, block = _weight_and_activation(name, section)
     if fmt != "FP16":
         size = section["weight"].get("group_size")
-        if type(size) is not int or size <= 0:
-            raise ValueError(f"{name}.weight.group_size 需要正整数")
-        config["weights"][component] = dict(target, format=fmt, block_shape=(1, size))
+        if type(size) is int:
+            size = [1, size]
+        shape = _block_shape(f"{name}.weight.group_size", size)
+        config["weights"][component] = dict(target, format=fmt, block_shape=shape)
     if block is not None:
         config["activation"][component] = dict(target, format="Q8_0", block_shape=block)
 
@@ -117,15 +144,12 @@ def quantization_config(args):
         return config
 
     for name, section in _read_yaml(args.quant_config.expanduser()).items():
-        enabled = section.get("enabled", True)
-        if not isinstance(enabled, bool):
-            raise ValueError(f"{name}.enabled 需要填写 true 或 false")
-        if not enabled:
+        if not _enabled(name, section):
             continue
         if name == "vae":
             _configure_conv2d(config, section)
         else:
-            _configure_linear(config, name, section)
+            _configure_matrix(config, name, section)
     if args.mode == "quant" and not any(config.values()):
         raise ValueError("quant 模式需要在 YAML 中至少启用一项量化")
     return config

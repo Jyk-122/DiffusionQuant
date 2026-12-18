@@ -191,6 +191,9 @@ def main(argv=None):
     if quant["activation"]:
         calls = quant.setdefault("activation_calls", {})
         for component in quant["activation"]:
+            if component == "text_encoder.model.visual" and not any("source_image_path" in s for s in samples):
+                print("纯文生图未调用视觉分支")
+                continue
             counts = [n for name, n in calls.items() if name.startswith(component + ".")]
             print(f"{component} 激活 QDQ 命中 {sum(n > 0 for n in counts)}/{len(counts)} 层，共 {sum(counts)} 次")
             if counts and not any(counts):

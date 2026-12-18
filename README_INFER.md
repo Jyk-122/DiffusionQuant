@@ -103,7 +103,45 @@ cp configs/qwen_image_2_1_turbo.example.yaml configs/my_experiment.yaml
 scripts/run_quant.sh --quant-config configs/my_experiment.yaml --bench dpg_bench
 ```
 
-`text_encoder`、`dit`、`vae` 各自的 `enabled` 决定是否量化该组件。设为 `false` 可保留该组件的实验参数并跳过量化。省略整个组件时保持浮点，已列出的组件省略 `enabled` 时默认启用。示例中三个组件都已启用。`--mode baseline` 强制关闭全部量化，直接运行 `generate.py` 时不提供量化配置也默认使用浮点。
+`text_encoder` 下的 `embed_tokens`、`language_model`、`visual` 以及顶层的 `dit`、`vae` 分别通过 `enabled` 开关量化。省略的部分保持浮点，已列出的部分默认启用。`text_encoder.enabled: false` 可一次关闭整个文本编码器的量化。`--mode baseline` 强制关闭全部量化。
+
+### 词表权重量化
+
+只测词表时，量化 YAML 只需保留以下内容。
+
+```yaml
+text_encoder:
+  embed_tokens:
+    enabled: true
+    weight: {format: Q4_0, group_size: [1, 128]}
+```
+
+`embed_tokens` 对整张 `model.language_model.embed_tokens.weight` 做一次权重 QDQ 并写回。输入的 token ID 和查表输出均不做激活量化。`lm_head` 保持浮点。要复现未量化词表的实验，将 `embed_tokens.enabled` 设为 `false`，其余配置不变。
+
+### 语言和视觉分支
+
+示例配置同时开启两个分支。单独测视觉分支时，将下面的 YAML 保存到 `configs/my_experiment.yaml`，运行 `scripts/run_quant.sh --quant-config configs/my_experiment.yaml --bench gedit`。纯文生图不调用视觉分支。
+
+```yaml
+text_encoder:
+  language_model:
+    enabled: false
+  visual:
+    enabled: true
+    weight: {format: Q4_0, group_size: [1, 128]}
+    activation: {format: Q8_0, block_shape: [64, 128]}
+```
+
+`module_pattern` 相对于各自分支填写，可以是一个匹配模式或多个模式的列表。每个 Linear 只匹配一次，权重和激活使用相同的选层范围。
+
+| 分支 | 默认量化的 Linear | 层数 |
+| --- | --- | ---: |
+| `language_model` | `layers.*` 中的注意力和 MLP 投影 | 252 |
+| `visual` | 27 个视觉块各自的 `attn.qkv`、`attn.proj` 和 `mlp.linear_fc1`，以及 `merger` 和 `deepstack_merger_list` 的 8 层 | 89 |
+
+视觉分支沿用 [Qwen 官方视觉 GGUF](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF/blob/main/mmproj-Qwen3VL-8B-Instruct-Q8_0.gguf) 的权重选层范围，将 Q8_0 权重改为 Q4_0。27 个 `blocks.*.mlp.linear_fc2` 输入宽度为 4304，权重和输入均保持浮点。两种 merger 中的 `linear_fc2` 仍参与量化。输入激活沿用本项目的 Q8_0 设置，可独立改为 `fp16`。
+
+旧 YAML 中直接写在 `text_encoder` 下的语言层参数移到 `text_encoder.language_model` 下，原来的 `model.language_model.layers.*` 改为 `layers.*`。只测语言层时，关闭或省略 `embed_tokens` 和 `visual`。
 
 Linear 的 `weight.format` 可选 `Q4_0`、`Q8_0` 或 `fp16`，`activation.format` 可选 `Q8_0` 或 `fp16`。其中 `fp16` 表示关闭该项模拟并沿用 `--dtype`。例如只量化 DiT 权重，可以使用以下独立的 YAML。
 
@@ -113,7 +151,7 @@ dit:
   activation: {format: fp16}
 ```
 
-Linear 默认匹配文本编码器的 `model.language_model.layers.*` 和 DiT 的 `transformer_blocks.*`。若 `module_pattern` 没有匹配到 Linear，跳过该组件的权重和激活量化。每个匹配层的完整权重矩阵做一次 QDQ。启用 Q8_0 激活时设置 `activation.block_shape: [64, 128]` 等分块，每次前向对当次输入做 QDQ。权重和激活各自的块宽均须整除输入宽度，激活尾行按每个样本独立补零。
+DiT 默认匹配 `transformer_blocks.*`。Linear 的 `weight.group_size: [1, 128]` 表示每行每 128 个权重共用一个 scale，也可简写为 `128`。加载时每个匹配层的完整权重矩阵做一次 QDQ。启用 Q8_0 激活时，每次前向按 `activation.block_shape` 对输入做 QDQ。两者的块宽均须整除输入宽度。若没有匹配到 Linear，跳过该分支的量化。
 
 ### VAE 卷积量化
 
@@ -165,7 +203,7 @@ vae:
 
 ### 四种 Conv2d 分组对照
 
-四份配置都启用文本编码器和 DiT 的 W4A8，Linear 的 G=128、激活块为 `[64, 128]`。VAE 仅保留 `encoder.conv_in` 为 FP16，其余 87 层使用 W4A8。下表列出激活块 `[64, k]` 的 k。`per_channel` 省略 G，另三种策略均取 G=k。
+四份配置的词表权重均使用 Q4_0 分块 `[1, 128]`。语言分支、视觉分支和 DiT 的目标 Linear 使用 W4A8，G=128、激活块为 `[64, 128]`。VAE 仅保留 `encoder.conv_in` 为 FP16，其余 87 层使用 W4A8。下表列出激活块 `[64, k]` 的 k。`per_channel` 省略 G，另三种策略均取 G=k。
 
 | 配置 | 1×1（18 层） | 编码器 3×3（29 层） | `decoder.conv_in` | 其余解码器 3×3（39 层） |
 | --- | ---: | ---: | ---: | ---: |
@@ -189,7 +227,7 @@ done
 
 - `outputs/shared/<bench>/noise/` 保存每个样本、种子和尺寸的初始 latent（CPU FP32 safetensors）。首次生成时写入，以后的运行直接读取该张量并传给管线。GEdit 选中的原图保存在 `outputs/shared/gedit/inputs/`。
 - 推理时，`--run-dir outputs/runs/baseline` 会新建并打印形如 `outputs/runs/baseline_20261211-09-30-05/` 的目录。量化实验可按方法名传入 `--run-dir outputs/runs/w4a8`。相同方法在同一秒创建多个目录时，后续目录依次加 `-2`、`-3`。
-- 每个运行目录里的 `model_config.json` 保存本地权重路径、`model_index.json` 和各组件 JSON 配置的内容。`inference_config.json` 保存本次使用的设备、精度、分辨率、步数、sigma 序列、CFG、种子和实际选中的子集配额。`quantization` 字段按组件保存生效配置、重建权重键、每层激活 QDQ 调用次数。DiT 在记录中使用管线组件名 `transformer`。
+- 每个运行目录里的 `model_config.json` 保存本地权重路径、`model_index.json` 和各组件 JSON 配置的内容。`inference_config.json` 保存本次使用的设备、精度、分辨率、步数、sigma 序列、CFG、种子和实际选中的子集配额。`quantization` 字段按管线模块路径保存生效配置、重建权重键、每层激活 QDQ 调用次数。词表单独记录为 `text_encoder.model.language_model.embed_tokens`，语言层和视觉层分别记录为 `text_encoder.model.language_model`、`text_encoder.model.visual`，DiT 记录为 `transformer`。
 - 出图写入本次目录的 `images/`。全部生成成功后写出 `samples.jsonl`，记录图片、提示词、种子、宽高、公共噪声路径和 SHA-256，编辑样本另含原图路径和 SHA-256。不同方法共用同一个 `--shared-dir`。将结果移到另一台机器时保留 `runs/` 与 `shared/` 的相对位置。
 
 评分时将推理打印的目录传给 `--run-dir`，配对时再传 `--reference-dir`。两次运行的采样设置应一致，量化参数不参与 `sampling_id` 计算。[离线评测说明](README_EVAL.md)

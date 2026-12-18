@@ -17,9 +17,9 @@ DiffusionQuant 面向 Qwen-Image-2.1-Turbo 的 NPU 端侧部署。实验在端�
 
 `tests/run_mac.sh` 每次只推理一张图。`--mode baseline` 使用原始浮点权重，关闭权重和激活 QDQ。`--mode quant` 只运行脚本指定的量化配置，可以在没有基线图时独立执行。测试脚本和临时重建权重只在本地维护，LLMQuant 仅用于核对格式数值。
 
-Mac 和服务器共用[量化 YAML](configs/qwen_image_2_1_turbo.example.yaml)。文件内的 `text_encoder`、`dit`、`vae` 各自使用 `enabled` 控制是否量化该组件。Linear 的权重格式、group size、激活格式和分块均从对应组件读取。将任一格式设为 `fp16` 即可关闭该项 QDQ。
+Mac 和服务器共用[量化 YAML](configs/qwen_image_2_1_turbo.example.yaml)。`text_encoder.embed_tokens`、`text_encoder.language_model`、`text_encoder.visual`、`dit`、`vae` 各自使用 `enabled` 控制量化。Linear 的权重格式、group size、激活格式和分块均从对应分支读取。将任一格式设为 `fp16` 即可关闭该项 QDQ。
 
-文本编码器只量化 Qwen3-VL 的 `model.language_model.layers.*` 内的 Linear，保留 Embedding、Norm、视觉分支和 `lm_head` 的原有精度。文本只编码一次，按层取用权重时执行 QDQ。DiT 只量化 `transformer_blocks.*` 内的 Linear，重建的权重通过临时文件在各去噪步间复用。
+Mac 单图文生图只调用 Qwen3-VL 的语言分支。词表 `embed_tokens` 整张权重矩阵一次重建，默认按 `[1, 128]` 做 Q4_0。语言层量化覆盖 `model.language_model.layers.*` 内的 Linear，Norm 和 `lm_head` 保持浮点。文本只编码一次，按层取用权重时执行 QDQ。DiT 只量化 `transformer_blocks.*` 内的 Linear，重建的权重通过临时文件在各去噪步间复用。
 
 单测 VAE 卷积量化时，只在 YAML 中启用 `vae`，运行 `tests/run_mac.sh`。VAE 常驻 MPS，与服务器共用卷积的权重重建和激活前向。只量化 VAE 时，要求文本特征与 FP16 基线完全相同。
 
@@ -158,7 +158,7 @@ Q8_0 存在一个已复现的 FP16 边界。对 `[65504, 0, …, 0]`，存储的
 
 DiT 组装联合序列时，保留已融合原图信息的文本位置，将原图的每个视觉占位展开为 4 个位置，填入经投影的 VAE latent。因此单测语言层量化时，应固定原图的 VAE latent 和初始噪声，分别计算浮点与量化的图文条件。[DiT 实现](https://github.com/huggingface/diffusers/blob/v0.43.0/src/diffusers/models/transformers/transformer_qwenimage21.py)
 
-Qwen3-VL 视觉分支的 `model.visual.patch_embed.proj` 是 `Conv3d`，本地权重形状为 `[1152, 3, 2, 16, 16]`。当前文本量化范围仅包含语言层的 Linear，视觉分支整体保持浮点。[Qwen3-VL 实现](https://github.com/huggingface/transformers/blob/v5.23.0/src/transformers/models/qwen3_vl/modeling_qwen3_vl.py)
+Qwen3-VL 视觉分支按 [Qwen 官方 mmproj Q8_0 权重](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF/blob/main/mmproj-Qwen3VL-8B-Instruct-Q8_0.gguf) 的范围选取 89 个 Linear。实验默认使用 Q4_0 权重分块 `[1, 128]`、Q8_0 激活分块 `[64, 128]`。27 个视觉块内的 `mlp.linear_fc2` 输入宽度为 4304，保持浮点。两种 merger 的 `linear_fc2` 输入宽度为 4608，参与量化。`model.visual.patch_embed.proj` 是 `Conv3d`，保持浮点。[Qwen3-VL 实现](https://github.com/huggingface/transformers/blob/v5.23.0/src/transformers/models/qwen3_vl/modeling_qwen3_vl.py)
 
 ## VAE 卷积如何复用量化格式
 
